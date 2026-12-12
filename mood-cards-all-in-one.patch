@@ -1,0 +1,195 @@
+diff --git a/web/app.js b/web/app.js
+index 226235f..b254b92 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -973,6 +973,35 @@ const $$ = (selector) => document.querySelectorAll(selector);
+       trackRow(track, i, state.current && state.current.id === track.id)).join("")}</div>`;
+   }
+ 
++  // Масти для «карточного» оформления подборок по настроению на главной.
++  const MOOD_SUITS = ["♠", "♥", "♦", "♣"];
++  const MOOD_NUMBERS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
++
++  function moodCard(collection, index) {
++    const suit = MOOD_SUITS[index % MOOD_SUITS.length];
++    const red = suit === "♥" || suit === "♦";
++    const rank = MOOD_NUMBERS[index % MOOD_NUMBERS.length];
++    const covers = (collection.covers || []).filter(Boolean).slice(0, 4);
++    const art = covers.length
++      ? `<div class="mood-art${covers.length === 1 ? " single" : ""}">${covers.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join("")}</div>`
++      : `<div class="mood-art empty"><span class="mood-pip big">${suit}</span></div>`;
++    return `
++      <div class="card mood-card${red ? " red" : ""}" style="--tilt:${(((index * 7) % 5) - 2) * 0.7}deg"
++           data-action="collection" data-key="${esc(collection.key)}">
++        <span class="mood-corner tl"><b>${rank}</b><i>${suit}</i></span>
++        <span class="mood-corner br"><b>${rank}</b><i>${suit}</i></span>
++        <span class="mood-pip bg">${suit}</span>
++        ${art}
++        <div class="mood-info">
++          <div class="card-title">${esc(collection.title)}</div>
++          <div class="card-sub">${esc(collection.description || "")}</div>
++        </div>
++        <button class="card-play" data-action="play-collection" data-key="${esc(collection.key)}" title="Слушать">
++          ${ICON.play}
++        </button>
++      </div>`;
++  }
++
+   function collectionCard(collection, action = "collection") {
+     return `
+       <div class="card" data-action="${action}" data-key="${esc(collection.key)}">
+@@ -1258,7 +1287,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
+ 
+       const collections = boot.collections.length
+         ? section("Подборки по настроению",
+-          `<div class="grid">${boot.collections.map((c) => collectionCard(c)).join("")}</div>`)
++          `<div class="grid mood-grid">${boot.collections.map((c, i) => moodCard(c, i)).join("")}</div>`)
+         : "";
+ 
+       const genres = (boot.genres || []).length
+@@ -3348,9 +3377,6 @@ const $$ = (selector) => document.querySelectorAll(selector);
+     setInterval(() => autoSyncNewTracks().catch(() => {}), 2 * 60 * 1000);
+   }
+ 
+-
+-});
+-
+   // Android сообщает, что статус скачивания изменился.
+   window.mymusicDownloadsChanged = () => refreshDownloads(true);
+ 
+@@ -3438,3 +3464,4 @@ const $$ = (selector) => document.querySelectorAll(selector);
+       viewEl.innerHTML = `<div class="empty"><h2>Сервер не отвечает</h2><p>${esc(error.message)}</p></div>`;
+     }
+   })();
++})();
+diff --git a/web/style.css b/web/style.css
+index 4adac4b..1fd714d 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -1265,3 +1265,126 @@ html[data-player-layout="wide"] .progress-row { max-width: 760px; }
+ @media (max-width: 700px) {
+   :root.player-compact { --player-h: 74px; }
+ }
++
++/* ---------- mood cards («Подборки по настроению» в виде игральных карт) ---------- */
++.mood-grid {
++  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
++  gap: 20px 16px;
++}
++
++.mood-card {
++  position: relative;
++  aspect-ratio: 5 / 7;
++  padding: 12px;
++  border-radius: 14px;
++  border: 1px solid var(--line);
++  background:
++    linear-gradient(160deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, 0) 38%),
++    linear-gradient(#fdfdfb, #eceae2);
++  color: #17171d;
++  overflow: hidden;
++  transform: rotate(var(--tilt, 0deg));
++  box-shadow: 0 10px 24px rgba(0, 0, 0, .38), inset 0 0 0 1px rgba(0, 0, 0, .06);
++  transition: transform .18s ease, box-shadow .18s ease;
++}
++.mood-card:hover {
++  transform: rotate(0deg) translateY(-8px) scale(1.03);
++  box-shadow: 0 18px 38px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(0, 0, 0, .06);
++  background:
++    linear-gradient(160deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, 0) 38%),
++    linear-gradient(#ffffff, #efece3);
++}
++.mood-card.red { color: #c8102e; }
++
++/* рамка-«кайма» как у настоящих карт */
++.mood-card::before {
++  content: "";
++  position: absolute; inset: 6px;
++  border: 1px solid currentColor;
++  opacity: .16;
++  border-radius: 9px;
++  pointer-events: none;
++}
++
++.mood-corner {
++  position: absolute;
++  display: flex; flex-direction: column; align-items: center;
++  line-height: 1;
++  font-weight: 800;
++  color: currentColor;
++  z-index: 2;
++  pointer-events: none;
++}
++.mood-corner.tl { top: 9px; left: 10px; }
++.mood-corner.br { bottom: 9px; right: 10px; transform: rotate(180deg); }
++.mood-corner b { font-size: 15px; letter-spacing: .5px; }
++.mood-corner i { font-style: normal; font-size: 12px; margin-top: 1px; }
++
++.mood-pip.bg {
++  position: absolute;
++  left: 50%; top: 46%;
++  transform: translate(-50%, -50%);
++  font-size: 96px;
++  color: currentColor;
++  opacity: .07;
++  pointer-events: none;
++  z-index: 0;
++}
++.mood-pip.big { opacity: .5; font-size: 54px; position: static; transform: none; }
++
++.mood-art {
++  position: relative;
++  z-index: 1;
++  margin: 26px 10px 0;
++  aspect-ratio: 4 / 3.4;
++  display: grid;
++  grid-template-columns: 1fr 1fr;
++  grid-template-rows: 1fr 1fr;
++  gap: 3px;
++  border-radius: 9px;
++  overflow: hidden;
++  background: rgba(23, 23, 29, .06);
++  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
++}
++.mood-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
++.mood-art.single { grid-template-columns: 1fr; grid-template-rows: 1fr; }
++.mood-art.empty { place-items: center; }
++
++.mood-info {
++  position: relative;
++  z-index: 1;
++  margin-top: auto;
++  padding: 8px 4px 2px;
++  text-align: center;
++}
++.mood-card .card-title {
++  font-size: 14px;
++  font-weight: 800;
++  color: inherit;
++  letter-spacing: .2px;
++}
++.mood-card .card-sub {
++  color: rgba(23, 23, 29, .62);
++  font-size: 11px;
++  display: -webkit-box;
++  -webkit-line-clamp: 2;
++  -webkit-box-orient: vertical;
++  overflow: hidden;
++}
++.mood-card.red .card-sub { color: rgba(200, 16, 46, .6); }
++
++.mood-card .card-play {
++  background: #17171d;
++  color: #fdfdfb;
++  box-shadow: 0 6px 14px rgba(0, 0, 0, .35);
++}
++.mood-card.red .card-play { background: #c8102e; }
++
++@media (prefers-reduced-motion: reduce) {
++  .mood-card, .mood-card:hover { transform: none; transition: none; }
++}
++@media (max-width: 560px) {
++  .mood-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px 10px; }
++  .mood-art { margin-top: 22px; }
++  .mood-pip.bg { font-size: 72px; }
++}

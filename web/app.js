@@ -973,6 +973,35 @@ const $$ = (selector) => document.querySelectorAll(selector);
       trackRow(track, i, state.current && state.current.id === track.id)).join("")}</div>`;
   }
 
+  // Масти для «карточного» оформления подборок по настроению на главной.
+  const MOOD_SUITS = ["♠", "♥", "♦", "♣"];
+  const MOOD_NUMBERS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+
+  function moodCard(collection, index) {
+    const suit = MOOD_SUITS[index % MOOD_SUITS.length];
+    const red = suit === "♥" || suit === "♦";
+    const rank = MOOD_NUMBERS[index % MOOD_NUMBERS.length];
+    const covers = (collection.covers || []).filter(Boolean).slice(0, 4);
+    const art = covers.length
+      ? `<div class="mood-art${covers.length === 1 ? " single" : ""}">${covers.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join("")}</div>`
+      : `<div class="mood-art empty"><span class="mood-pip big">${suit}</span></div>`;
+    return `
+      <div class="card mood-card${red ? " red" : ""}" style="--tilt:${(((index * 7) % 5) - 2) * 0.7}deg"
+           data-action="collection" data-key="${esc(collection.key)}">
+        <span class="mood-corner tl"><b>${rank}</b><i>${suit}</i></span>
+        <span class="mood-corner br"><b>${rank}</b><i>${suit}</i></span>
+        <span class="mood-pip bg">${suit}</span>
+        ${art}
+        <div class="mood-info">
+          <div class="card-title">${esc(collection.title)}</div>
+          <div class="card-sub">${esc(collection.description || "")}</div>
+        </div>
+        <button class="card-play" data-action="play-collection" data-key="${esc(collection.key)}" title="Слушать">
+          ${ICON.play}
+        </button>
+      </div>`;
+  }
+
   function collectionCard(collection, action = "collection") {
     return `
       <div class="card" data-action="${action}" data-key="${esc(collection.key)}">
@@ -1258,7 +1287,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
       const collections = boot.collections.length
         ? section("Подборки по настроению",
-          `<div class="grid">${boot.collections.map((c) => collectionCard(c)).join("")}</div>`)
+          `<div class="grid mood-grid">${boot.collections.map((c, i) => moodCard(c, i)).join("")}</div>`)
         : "";
 
       const genres = (boot.genres || []).length
@@ -3348,9 +3377,6 @@ const $$ = (selector) => document.querySelectorAll(selector);
     setInterval(() => autoSyncNewTracks().catch(() => {}), 2 * 60 * 1000);
   }
 
-
-});
-
   // Android сообщает, что статус скачивания изменился.
   window.mymusicDownloadsChanged = () => refreshDownloads(true);
 
@@ -3438,3 +3464,4 @@ const $$ = (selector) => document.querySelectorAll(selector);
       viewEl.innerHTML = `<div class="empty"><h2>Сервер не отвечает</h2><p>${esc(error.message)}</p></div>`;
     }
   })();
+})();
