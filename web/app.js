@@ -3348,9 +3348,6 @@ const $$ = (selector) => document.querySelectorAll(selector);
     setInterval(() => autoSyncNewTracks().catch(() => {}), 2 * 60 * 1000);
   }
 
-
-});
-
   // Android сообщает, что статус скачивания изменился.
   window.mymusicDownloadsChanged = () => refreshDownloads(true);
 
@@ -3438,3 +3435,4 @@ const $$ = (selector) => document.querySelectorAll(selector);
       viewEl.innerHTML = `<div class="empty"><h2>Сервер не отвечает</h2><p>${esc(error.message)}</p></div>`;
     }
   })();
+})();
