@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Запуск десктоп-клиента MyMusic из исходников или через симлинк.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+cd "$ROOT"
+
+exec python3 -m mymusic.desktop "$@"

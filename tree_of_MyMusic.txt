@@ -1,0 +1,74 @@
+.
+├── android
+│   ├── app
+│   │   └── src
+│   │       └── main
+│   │           ├── AndroidManifest.xml
+│   │           ├── java
+│   │           │   └── com
+│   │           │       └── mymusic
+│   │           │           └── player
+│   │           │               ├── MainActivity.java
+│   │           │               ├── OfflineDownloader.java
+│   │           │               ├── OfflineServer.java
+│   │           │               ├── OfflineStore.java
+│   │           │               ├── PlaybackService.java
+│   │           │               ├── Prefs.java
+│   │           │               └── SettingsActivity.java
+│   │           └── res
+│   │               ├── drawable
+│   │               │   ├── bg_input.xml
+│   │               │   ├── btn_accent.xml
+│   │               │   ├── btn_ghost.xml
+│   │               │   ├── ic_launcher_foreground.xml
+│   │               │   ├── ic_next.xml
+│   │               │   ├── ic_pause.xml
+│   │               │   ├── ic_play.xml
+│   │               │   ├── ic_prev.xml
+│   │               │   └── ic_stat_note.xml
+│   │               ├── layout
+│   │               │   ├── activity_main.xml
+│   │               │   └── activity_settings.xml
+│   │               ├── mipmap-anydpi-v26
+│   │               │   ├── ic_launcher_round.xml
+│   │               │   └── ic_launcher.xml
+│   │               ├── values
+│   │               │   ├── colors.xml
+│   │               │   ├── strings.xml
+│   │               │   └── themes.xml
+│   │               └── xml
+│   │                   └── network_security_config.xml
+│   ├── build-apk.sh
+│   ├── MyMusic.apk
+│   ├── MyMusic.apk.idsig
+│   └── mymusic.keystore
+├── data
+│   ├── covers
+│   └── mymusic.db
+├── mymusic
+│   ├── config.py
+│   ├── db.py
+│   ├── features.py
+│   ├── __init__.py
+│   ├── library.py
+│   ├── __main__.py
+│   ├── __pycache__
+│   │   ├── config.cpython-314.pyc
+│   │   ├── db.cpython-314.pyc
+│   │   ├── features.cpython-314.pyc
+│   │   ├── __init__.cpython-314.pyc
+│   │   ├── library.cpython-314.pyc
+│   │   ├── __main__.cpython-314.pyc
+│   │   ├── recommend.cpython-314.pyc
+│   │   └── server.cpython-314.pyc
+│   ├── recommend.py
+│   └── server.py
+├── README.md
+├── run.sh
+├── tree_of_MyMusic.txt
+└── web
+    ├── app.js
+    ├── index.html
+    └── style.css
+
+20 directories, 52 files

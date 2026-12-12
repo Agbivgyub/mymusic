@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MyMusic</string>
+
+    <string name="server_settings">Адрес сервера</string>
+    <string name="server_hint">Укажите адрес компьютера, на котором запущен MyMusic. Телефон и компьютер должны быть в одной сети или в одном Tailscale.</string>
+    <string name="url_hint">http://192.168.1.50:8765</string>
+    <string name="check_connection">Проверить связь</string>
+    <string name="save">Сохранить</string>
+    <string name="reset">Сбросить</string>
+    <string name="checking">Проверяем…</string>
+    <string name="server_ok">Сервер отвечает — можно сохранять.</string>
+    <string name="server_ok_login">Сервер отвечает. Нужен вход в аккаунт — сохраните адрес и войдите в приложении.</string>
+    <string name="server_fail">Не удалось подключиться. Проверьте адрес, запущен ли сервер и включён ли Tailscale.</string>
+    <string name="error_bad_address">Адрес должен выглядеть так: http://192.168.1.50:8765</string>
+    <string name="tailscale_hint">Если сервер запущен только в Tailscale, установите Tailscale на телефон и войдите в тот же аккаунт. Для обычной домашней сети запустите сервер с MYMUSIC_HOST=0.0.0.0 и укажите адрес вида http://192.168.x.x:8765.</string>
+
+    <string name="battery_title">Музыка при выключенном экране</string>
+    <string name="battery_hint">Android иногда останавливает приложение в фоне, и музыка обрывается через пару треков после гашения экрана. Разрешите работу без ограничений — плеер будет держать экран выключенным, но продолжит играть и переключать треки.</string>
+    <string name="battery_allow">Разрешить работу в фоне</string>
+    <string name="battery_change">Открыть настройки энергосбережения</string>
+    <string name="battery_ok">Разрешено: музыка продолжит играть при выключенном экране.</string>
+    <string name="battery_unavailable">Не удалось открыть настройки энергосбережения.</string>
+
+    <string name="no_connection_title">Нет связи с сервером</string>
+    <string name="error_timeout">Сервер не отвечает. Проверьте адрес и подключение к сети.</string>
+    <string name="error_generic">Не удалось загрузить страницу.</string>
+    <string name="retry">Повторить</string>
+    <string name="listen_downloaded">Слушать скачанное (%1$d)</string>
+    <string name="no_downloads">Сначала скачайте треки, когда сервер доступен.</string>
+    <string name="offline_fallback">Сервер недоступен — открыто скачанное</string>
+    <string name="requests_need_server">Запросы доступны при подключении к серверу</string>
+
+    <string name="downloads_title">Скачанное на телефон</string>
+    <string name="downloads_hint">Эти треки играют без компьютера и без интернета. Чтобы скачать ещё, откройте трек или коллекцию и нажмите стрелку вниз. Нажмите на путь ниже, чтобы скопировать его.</string>
+    <string name="downloads_folder">Папка загрузок</string>
+    <string name="downloads_empty">Пока ничего не скачано.</string>
+    <string name="storage_fallback">Сейчас используется резервная папка приложения. Разрешите доступ, чтобы скачанное лежало в общей Music/MyMusic.</string>
+    <string name="storage_permission">Разрешить запись в Music</string>
+    <string name="storage_unavailable">На этой версии Android общую папку Music нельзя открыть без системного разрешения. Скачанное останется в резервной папке приложения.</string>
+    <string name="path_copied">Путь скопирован</string>
+    <string name="refresh_local">Обновить папку Music/MyMusic</string>
+    <string name="refresh_local_done">Добавлено треков: %1$d</string>
+    <string name="refresh_local_empty">Новых аудиофайлов не найдено</string>
+    <string name="bluetooth_title">Bluetooth-наушники</string>
+    <string name="bluetooth_hint">Когда наушники отключаются, музыка ставится на паузу. Когда подключаются снова — продолжает играть с того же места.</string>
+    <string name="bluetooth_auto">Пауза и продолжение</string>
+    <string name="downloads_count">%1$d %2$s · %3$s</string>
+    <string name="clear_downloads">Удалить скачанные треки</string>
+    <string name="clear_downloads_title">Удалить всё скачанное?</string>
+    <string name="clear_downloads_message">Освободится место на телефоне. Онлайн-фонотека на компьютере не изменится.</string>
+    <string name="clear">Удалить</string>
+    <string name="cancel">Отмена</string>
+    <string name="downloads_cleared">Скачанные треки удалены</string>
+
+    <string name="channel_name">Воспроизведение</string>
+    <string name="channel_description">Обложка и кнопки управления музыкой</string>
+    <string name="notification_idle">Локальная волна</string>
+    <string name="action_prev">Назад</string>
+    <string name="action_play">Играть</string>
+    <string name="action_pause">Пауза</string>
+    <string name="action_next">Вперёд</string>
+    <string name="action_add_favorite">В любимое</string>
+    <string name="action_remove_favorite">Убрать из любимого</string>
+</resources>

@@ -1,0 +1,17 @@
+# База данных и пользовательские данные
+data/mymusic.db*
+data/covers/
+data/ytdl/
+data/ytdl-device/
+data/*.log
+
+# Ключи и секреты
+android/mymusic.keystore
+.env
+*.env
+
+# Системные файлы
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/

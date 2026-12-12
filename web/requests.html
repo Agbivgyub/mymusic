@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0a0e">
+<title>MyMusic — запросы</title>
+<style>
+  :root{
+    --bg:#0a0a0e; --bg-soft:#101016; --panel:#14141c; --panel-hover:#1c1c26;
+    --line:#23232e; --text:#f4f4f7; --muted:#9797a6; --muted-2:#6d6d7c;
+    --accent:#ffdd55; --accent-soft:#ffe37a; --accent-ink:#17130a; --accent-glow:rgba(255,221,85,.22); --accent-bg:rgba(255,221,85,.13);
+    --danger:#ff6b81; --ok:#7ee787; --radius:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);
+    font:14px/1.5 "Inter","Segoe UI",system-ui,-apple-system,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  body{padding-bottom:40px}
+  a{color:var(--accent);text-decoration:none}
+  button{font:inherit;color:inherit}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:#2a2a36;border-radius:8px;border:3px solid var(--bg)}
+  .wrap{max-width:920px;margin:0 auto;padding:0 16px}
+
+  /* шапка */
+  .top{position:sticky;top:0;z-index:10;background:rgba(10,10,14,.88);
+    border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
+  .top-in{display:flex;align-items:center;gap:12px;height:60px;max-width:920px;
+    margin:0 auto;padding:0 16px}
+  .back{display:grid;place-items:center;width:38px;height:38px;border:1px solid var(--line);
+    border-radius:11px;background:transparent;color:var(--muted);cursor:pointer;flex:0 0 auto}
+  .back:hover{color:var(--text);background:var(--panel)}
+  .back svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;
+    stroke-linecap:round;stroke-linejoin:round}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .brand-mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--accent-soft),var(--accent));color:var(--accent-ink);
+    font-size:19px;font-weight:800;flex:0 0 auto}
+  .brand b{display:block;font-size:15px;line-height:1.2}
+  .brand span{display:block;font-size:11px;color:var(--muted)}
+  .who{margin-left:auto;font-size:12px;color:var(--muted);text-align:right;
+    max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  h1{font-size:22px;margin:22px 0 4px;letter-spacing:-.2px}
+  .lead{margin:0 0 18px;color:var(--muted);font-size:13px}
+
+  /* табы */
+  .tabs{display:flex;gap:6px;overflow-x:auto;padding:4px;margin:0 0 18px;
+    background:var(--bg-soft);border:1px solid var(--line);border-radius:14px;
+    -webkit-overflow-scrolling:touch}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:0 0 auto;display:flex;align-items:center;gap:7px;border:0;border-radius:10px;
+    padding:9px 13px;background:transparent;color:var(--muted);font-weight:600;
+    font-size:13px;cursor:pointer;white-space:nowrap}
+  .tab:hover{color:var(--text)}
+  .tab.active{background:var(--panel);color:var(--text);box-shadow:0 2px 10px rgba(0,0,0,.35)}
+  .pill{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--accent);
+    color:var(--accent-ink);font-size:10px;font-weight:800;display:inline-grid;place-items:center}
+  .pill.zero{display:none}
+
+  .panel{display:none}
+  .panel.active{display:block}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px;margin:0 0 12px}
+  .card.sub{background:var(--bg-soft)}
+  .card h2{font-size:15px;margin:0 0 4px}
+  .card p.hint{margin:0 0 14px;color:var(--muted);font-size:12.5px;line-height:1.5}
+
+  .field{display:block;margin:0 0 12px}
+  .field > span{display:block;font-size:11.5px;font-weight:600;color:var(--muted);
+    margin:0 0 5px;letter-spacing:.2px}
+  input[type=text],input[type=search],select,textarea{
+    width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);
+    border-radius:11px;background:var(--bg-soft);color:var(--text);
+    font:inherit;font-size:14px;outline:none;-webkit-appearance:none;appearance:none}
+  textarea{min-height:70px;resize:vertical}
+  input:focus,select:focus,textarea:focus{border-color:rgba(255,221,85,.55);
+    border-color:color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow:0 0 0 3px var(--accent-glow)}
+  html[data-theme="ocean"]{
+    --bg:#081018; --bg-soft:#0d1823; --panel:#12202e; --panel-hover:#193044;
+    --line:#1d3448; --text:#eef7ff; --muted:#93a9bd; --muted-2:#6f879d;
+  }
+  html[data-theme="violet"]{
+    --bg:#100d16; --bg-soft:#17131f; --panel:#1d1828; --panel-hover:#282136;
+    --line:#332a45; --text:#f7f3ff; --muted:#aaa0be; --muted-2:#7f7594;
+  }
+  html[data-theme="light"]{
+    --bg:#f5f3ee; --bg-soft:#ece8e0; --panel:#ffffff; --panel-hover:#f3efe8;
+    --line:#d8d1c4; --text:#1f1d19; --muted:#666055; --muted-2:#7b756a;
+  }
+  html[data-theme="light"] .top{background:rgba(245,243,238,.92)}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    min-height:42px;padding:0 16px;border:0;border-radius:11px;cursor:pointer;
+    font-weight:700;font-size:13.5px;background:rgba(255,255,255,.07);color:var(--text);
+    transition:filter .15s, transform .15s}
+  .btn:hover{filter:brightness(1.12)}
+  .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.5;cursor:default;transform:none}
+  .btn.primary{background:var(--accent);color:var(--accent-ink)}
+  .btn.danger{background:rgba(255,107,129,.14);color:#ff9caa;
+    border:1px solid rgba(255,107,129,.35)}
+  .btn.small{min-height:34px;padding:0 12px;font-size:12.5px;border-radius:9px}
+  .btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;
+    stroke-linecap:round;stroke-linejoin:round}
+  .btn.primary svg{stroke:var(--accent-ink);fill:var(--accent-ink);stroke-width:0}
+
+  /* поиск трека */
+  .picker{position:relative}
+  .picker-results{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:20;
+    max-height:280px;overflow:auto;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.55);display:none}
+  .picker-results.open{display:block}
+  .pick{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;
+    border:0;background:transparent;text-align:left;cursor:pointer;min-height:44px}
+  .pick:hover,.pick:focus{background:var(--panel-hover);outline:none}
+  .pick img{width:34px;height:34px;border-radius:8px;object-fit:cover;flex:0 0 auto;
+    background:#1a1a22}
+  .pick .pt{min-width:0}
+  .pick .pt b{display:block;font-size:13px;font-weight:600;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .pick .pt span{display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .pick-empty{padding:12px;color:var(--muted);font-size:12.5px}
+  .selected{display:flex;align-items:center;gap:10px;padding:9px 11px;margin:0 0 12px;
+    border:1px solid rgba(255,221,85,.35);
+    border-color:color-mix(in srgb, var(--accent) 35%, transparent);border-radius:11px;
+    background:rgba(255,221,85,.07);background:var(--accent-bg, rgba(255,221,85,.07))}
+  .selected img{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#1a1a22}
+  .selected .pt{min-width:0;flex:1}
+  .selected .pt b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .selected .pt span{display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .selected button{flex:0 0 auto;width:30px;height:30px;border:0;border-radius:9px;
+    background:rgba(255,255,255,.08);color:var(--muted);cursor:pointer;font-size:16px;line-height:1}
+
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .row > .grow{flex:1 1 180px;min-width:0}
+  .stack{display:flex;flex-direction:column;gap:12px}
+
+  /* карточки запросов */
+  .req{display:flex;gap:12px;padding:13px 14px;border:1px solid var(--line);
+    border-radius:14px;background:var(--panel);margin:0 0 9px}
+  .req-cover{width:52px;height:52px;border-radius:10px;object-fit:cover;flex:0 0 auto;
+    background:#1a1a22;display:grid;place-items:center;color:var(--muted-2);font-size:20px}
+  .req-main{min-width:0;flex:1}
+  .req-title{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .req-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;margin-top:1px}
+  .req-note{font-size:12px;color:var(--muted);margin-top:4px;white-space:pre-wrap;
+    word-break:break-word}
+  .req-foot{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px}
+  .req-time{font-size:11px;color:var(--muted-2);margin-left:auto}
+  .status{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+    font-size:10.5px;font-weight:700;letter-spacing:.2px;text-transform:none}
+  .status::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+  .st-pending{background:rgba(255,221,85,.12);background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent-soft)}
+  .st-accepted,.st-added{background:rgba(126,231,135,.12);color:var(--ok)}
+  .st-declined,.st-rejected,.st-failed{background:rgba(255,107,129,.12);color:#ff9caa}
+  .st-cancelled{background:rgba(151,151,166,.12);color:var(--muted)}
+
+  .empty{padding:26px 14px;text-align:center;color:var(--muted);font-size:13px;
+    border:1px dashed var(--line);border-radius:14px;background:var(--bg-soft)}
+  .empty b{display:block;color:var(--text);font-size:14px;margin-bottom:3px}
+
+  /* загрузка файла */
+  .file-drop{display:flex;align-items:center;gap:12px;padding:14px;
+    border:1.5px dashed var(--line);border-radius:12px;background:var(--bg-soft);
+    cursor:pointer;transition:border-color .15s,background .15s}
+  .file-drop:hover{border-color:rgba(255,221,85,.45);border-color:color-mix(in srgb, var(--accent) 45%, transparent);background:var(--panel)}
+  .file-drop svg{width:22px;height:22px;flex:0 0 auto;fill:none;stroke:var(--accent);
+    stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .file-drop b{display:block;font-size:13px;font-weight:600}
+  .file-drop span{display:block;font-size:11.5px;color:var(--muted);margin-top:1px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .file-drop input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .progress{height:8px;border-radius:999px;background:var(--bg-soft);overflow:hidden;
+    margin:12px 0 0;border:1px solid var(--line)}
+  .progress > i{display:block;height:100%;width:0;border-radius:999px;
+    background:linear-gradient(90deg,var(--accent),#ffb800);transition:width .2s}
+  .upload-state{font-size:12px;color:var(--muted);margin-top:7px}
+
+  /* уведомления */
+  .toast{position:fixed;left:50%;bottom:22px;z-index:80;transform:translate(-50%,16px);
+    max-width:calc(100% - 32px);padding:11px 16px;border-radius:12px;
+    background:#20202b;border:1px solid var(--line);box-shadow:0 16px 40px rgba(0,0,0,.55);
+    font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .toast.ok{border-color:rgba(126,231,135,.4)}
+  .toast.bad{border-color:rgba(255,107,129,.45)}
+
+  .skeleton{height:66px;border-radius:14px;margin:0 0 9px;
+    background:linear-gradient(90deg,#14141c 25%,#1c1c26 37%,#14141c 63%);
+    background-size:400% 100%;animation:sh 1.4s ease infinite}
+  @keyframes sh{0%{background-position:100% 0}100%{background-position:0 0}}
+  .hidden{display:none !important}
+
+  @media (max-width:560px){
+    h1{font-size:19px}
+    .who{display:none}
+    .card{padding:14px}
+    .req{padding:12px}
+    .req-cover{width:46px;height:46px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important;transition:none !important}
+  }
+  /* слабые устройства */
+  html.perf-low .top{backdrop-filter:none;background:var(--bg)}
+  html.perf-low .skeleton{animation:none;background:var(--panel)}
+</style>
+</head>
+<body>
+<script>
+(function(){
+  try {
+    var raw = localStorage.getItem('mymusic_appearance_v1');
+    if (!raw) return;
+    var a = JSON.parse(raw);
+    var root = document.documentElement;
+    if (a && a.theme) root.setAttribute('data-theme', a.theme);
+    function norm(v){ return /^#[0-9a-fA-F]{6}$/.test(String(v||'').trim()) ? String(v).trim().toLowerCase() : null; }
+    function mix(hex, target, amt){
+      var v = norm(hex) || '#ffdd55'; v = v.slice(1);
+      var r=parseInt(v.slice(0,2),16), g=parseInt(v.slice(2,4),16), b=parseInt(v.slice(4,6),16);
+      function ch(a,b){ return Math.round(a + (b-a)*amt); }
+      return 'rgb('+ch(r,target.r)+','+ch(g,target.g)+','+ch(b,target.b)+')';
+    }
+    function rgba(hex,a){ var v=(norm(hex)||'#ffdd55').slice(1); return 'rgba('+parseInt(v.slice(0,2),16)+','+parseInt(v.slice(2,4),16)+','+parseInt(v.slice(4,6),16)+','+a+')'; }
+    function textOn(hex){ var v=(norm(hex)||'#ffdd55').slice(1); var r=parseInt(v.slice(0,2),16),g=parseInt(v.slice(2,4),16),b=parseInt(v.slice(4,6),16); return ((r*299+g*587+b*114)/1000)>=150 ? '#17130a' : '#f8f8fb'; }
+    var themeColors = {graphite:'#ffdd55', ocean:'#67d4ff', violet:'#c79bff', light:'#d69a00'};
+    var accent = norm(a && a.accent) || themeColors[a && a.theme] || '#ffdd55';
+    root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-soft', mix(accent,{r:255,g:255,b:255},0.18));
+    root.style.setProperty('--accent-ink', textOn(accent));
+    root.style.setProperty('--accent-glow', rgba(accent, 0.22));
+    root.style.setProperty('--accent-bg', rgba(accent, 0.13));
+    var themeMeta = {graphite:'#0a0a0e', ocean:'#081018', violet:'#100d16', light:'#f5f3ee'};
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', themeMeta[a && a.theme] || '#0a0a0e');
+  } catch (e) {}
+})();
+</script>
+<header class="top">
+  <div class="top-in">
+    <a class="back" href="/" title="Назад к плееру" aria-label="Назад к плееру">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </a>
+    <div class="brand">
+      <div class="brand-mark">♪</div>
+      <div><b>MyMusic</b><span>обмен музыкой</span></div>
+    </div>
+    <div class="who" id="who"></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <h1>Запросы и обмен</h1>
+  <p class="lead">Скачивание между пользователями и добавление музыки на главный сервер —
+    с подтверждением второй стороны.</p>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="incoming">Входящие <span class="pill zero" id="pill-incoming">0</span></button>
+    <button class="tab" data-tab="outgoing">Исходящие</button>
+    <button class="tab" data-tab="send">Отправить</button>
+    <button class="tab" data-tab="server">На сервер</button>
+  </nav>
+
+  <!-- ВХОДЯЩИЕ -->
+  <section class="panel active" data-panel="incoming">
+    <div id="share-incoming"><div class="skeleton"></div><div class="skeleton"></div></div>
+  </section>
+
+  <!-- ИСХОДЯЩИЕ -->
+  <section class="panel" data-panel="outgoing">
+    <div id="share-outgoing"><div class="skeleton"></div></div>
+  </section>
+
+  <!-- ОТПРАВИТЬ -->
+  <section class="panel" data-panel="send">
+    <form class="card" id="share-form" autocomplete="off">
+      <h2>Отправить трек</h2>
+      <p class="hint">Выберите трек из общей фонотеки и получателя. Получатель увидит
+        запрос и подтвердит скачивание.</p>
+
+      <label class="field">
+        <span>Трек</span>
+        <div class="picker">
+          <input id="share-search" type="search" placeholder="Начните вводить название или исполнителя" autocomplete="off">
+          <div class="picker-results" id="share-results"></div>
+        </div>
+      </label>
+      <div class="selected hidden" id="share-selected">
+        <img id="share-selected-cover" alt="">
+        <div class="pt">
+          <b id="share-selected-title"></b>
+          <span id="share-selected-artist"></span>
+        </div>
+        <button type="button" id="share-clear" title="Убрать" aria-label="Убрать">×</button>
+      </div>
+
+      <label class="field">
+        <span>Получатель</span>
+        <select id="share-to"><option value="">загрузка…</option></select>
+      </label>
+
+      <label class="field">
+        <span>Заметка</span>
+        <textarea id="share-note" placeholder="Необязательно: зачем этот трек" maxlength="500"></textarea>
+      </label>
+
+      <button class="btn primary" type="submit" id="share-send">
+        <svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7-8-1z"/></svg>
+        Отправить запрос
+      </button>
+    </form>
+  </section>
+
+  <!-- НА СЕРВЕР -->
+  <section class="panel" data-panel="server">
+    <form class="card" id="lib-form">
+      <h2>Добавить музыку на главный сервер</h2>
+      <p class="hint">Файл можно взять из своей офлайн-фонотеки. В общую фонотеку он
+        попадёт только после подтверждения администратора.</p>
+
+      <label class="file-drop" for="lib-file">
+        <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0 4 4m-4-4-4 4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg>
+        <div>
+          <b>Выбрать аудиофайл</b>
+          <span id="lib-file-name">MP3, FLAC, M4A, OGG, OPUS, WAV…</span>
+        </div>
+        <input id="lib-file" type="file" accept="audio/*,.mp3,.flac,.m4a,.ogg,.opus,.wav,.aiff,.ape" required>
+      </label>
+
+      <div class="progress hidden" id="lib-progress-wrap"><i id="lib-progress"></i></div>
+      <div class="upload-state hidden" id="lib-state"></div>
+
+      <div class="row" style="margin-top:12px">
+        <label class="field grow" style="margin:0">
+          <span>Название</span>
+          <input id="lib-title" type="text" placeholder="Необязательно">
+        </label>
+        <label class="field grow" style="margin:0">
+          <span>Исполнитель</span>
+          <input id="lib-artist" type="text" placeholder="Необязательно">
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="field grow" style="margin:0">
+          <span>Альбом</span>
+          <input id="lib-album" type="text" placeholder="Необязательно">
+        </label>
+        <label class="field grow" style="margin:0">
+          <span>Заметка админу</span>
+          <input id="lib-note" type="text" placeholder="Необязательно" maxlength="500">
+        </label>
+      </div>
+
+      <button class="btn primary" type="submit" id="lib-submit" style="margin-top:14px">
+        <svg viewBox="0 0 24 24"><path d="M12 20V9m0 0 4 4m-4-4-4 4M5 5h14"/></svg>
+        Загрузить и отправить
+      </button>
+    </form>
+
+    <h2 style="font-size:15px;margin:20px 0 10px">Мои заявки</h2>
+    <div id="lib-mine"><div class="skeleton"></div></div>
+
+    <div id="admin-box" class="hidden">
+      <h2 style="font-size:15px;margin:20px 0 10px">Администратор: заявки на сервер</h2>
+      <div id="lib-admin"></div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* Старый WebView без async/await не выполнит requests.js — покажем подсказку. */
+(function () {
+  try {
+    var modern = true;
+    try { new Function("return async function(){}"); } catch (error) { modern = false; }
+    if (!modern || !window.fetch || !window.Promise) {
+      document.body.innerHTML = "<p style='padding:24px;font:16px/1.5 sans-serif;color:#ece8f5'>"
+        + "Обновите Android System WebView в Google Play — текущая версия слишком старая.</p>";
+    }
+  } catch (error) { /* ignore */ }
+})();
+</script>
+<script src="/requests.js"></script>
+</body>
+</html>

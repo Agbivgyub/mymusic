@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#101014</color>
+    <color name="bg_soft">#0c0c11</color>
+    <color name="panel">#1b1b24</color>
+    <color name="line">#2b2b37</color>
+    <color name="text">#f2f2f7</color>
+    <color name="muted">#9a9aad</color>
+    <color name="muted_2">#6f6f82</color>
+    <color name="accent">#ffd54a</color>
+    <color name="accent_dark">#17130a</color>
+    <color name="danger">#ff8a8a</color>
+    <color name="launcher_bg">#ffd54a</color>
+</resources>
