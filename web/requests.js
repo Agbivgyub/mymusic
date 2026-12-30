@@ -9,6 +9,12 @@
     admin: false,
     selectedTrack: null,
     users: [],
+    adminUsers: [],
+    credentials: {},
+    priority: {},
+    priorityOpen: {},
+    priorityAll: {},
+    priorityLimit: {},
     incoming: [],
     outgoing: [],
     searchTimer: null,
@@ -106,6 +112,7 @@
       panels[j].classList.toggle("active",
         panels[j].getAttribute("data-panel") === name);
     }
+    if (name === "users" && state.admin) loadAdminUsers();
     if (name === "send") {
       var search = $("share-search");
       if (search && !search.value && !state.selectedTrack) {
@@ -235,6 +242,254 @@
     }).catch(function (error) {
       if (error.status !== 401) toast(error.message, "bad");
     });
+  }
+
+  /* ---------- администратор: пользователи и пароли ---------- */
+
+  function copyText(text) {
+    var value = String(text == null ? "" : text);
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(value).then(function () {
+          toast("Скопировано", "ok");
+        }).catch(function () { legacyCopy(value); });
+      }
+    } catch (error) { /* старый WebView — ниже резервный способ */ }
+    legacyCopy(value);
+  }
+
+  function legacyCopy(value) {
+    try {
+      var area = document.createElement("textarea");
+      area.value = value;
+      area.setAttribute("readonly", "");
+      area.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(area);
+      area.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      toast(ok ? "Скопировано" : "Не удалось скопировать", ok ? "ok" : "bad");
+    } catch (error) {
+      toast("Не удалось скопировать", "bad");
+    }
+  }
+
+  function fmtDate(seconds) {
+    if (!seconds) return "вход ещё не выполнялся";
+    try {
+      return new Date(Number(seconds) * 1000).toLocaleString("ru-RU", {
+        day: "numeric", month: "long", year: "numeric",
+        hour: "2-digit", minute: "2-digit"
+      });
+    } catch (error) {
+      return new Date(Number(seconds) * 1000).toLocaleDateString("ru-RU");
+    }
+  }
+
+  function findAdminUser(id) {
+    for (var i = 0; i < state.adminUsers.length; i += 1) {
+      if (Number(state.adminUsers[i].id) === Number(id)) return state.adminUsers[i];
+    }
+    return null;
+  }
+
+  function fmtWeight(value) {
+    var n = Number(value);
+    if (!isFinite(n)) n = 1;
+    return "×" + n.toFixed(2);
+  }
+
+  function prioritySummaryHtml(summary) {
+    if (!summary || summary.tracks_total === undefined) return "";
+    var avg = summary.avg_signal_affinity != null
+      ? summary.avg_signal_affinity : summary.avg_affinity;
+    return "<div class='priority-summary'>"
+      + "<span class='ps-item'><b>" + Number(summary.tracks_with_signal || 0) + "</b> / "
+      + Number(summary.tracks_total || 0) + " треков с сигналами</span>"
+      + "<span class='ps-item'>♥ <b>" + Number(summary.liked || 0) + "</b></span>"
+      + "<span class='ps-item'>👎 <b>" + Number(summary.disliked || 0) + "</b></span>"
+      + "<span class='ps-item'>▶ <b>" + Number(summary.plays || 0) + "</b></span>"
+      + "<span class='ps-item'>⏭ <b>" + Number(summary.skips || 0) + "</b></span>"
+      + "<span class='ps-item'>ср. вес <b>" + esc(fmtWeight(avg)) + "</b></span>"
+      + "</div>";
+  }
+
+  function renderPriorityPanel(id, pdata) {
+    if (!pdata || pdata.loading) {
+      return "<div class='priority-box'><div class='hint'>Загружаем веса приоритета…</div></div>";
+    }
+    if (pdata.error) {
+      return "<div class='priority-box'><div class='hint'>Не удалось загрузить: "
+        + esc(pdata.error) + "</div></div>";
+    }
+    var data = pdata.data || {};
+    var tracks = data.tracks || [];
+    var showAll = !!state.priorityAll[id];
+    var filtered = showAll ? tracks : tracks.filter(function (t) { return t.has_signal; });
+    var limit = state.priorityLimit[id] || 20;
+    var shown = filtered.slice(0, limit);
+    var rows = shown.map(function (t) {
+      var cls = t.affinity > 1.001 ? "prio-up" : (t.affinity < 0.999 ? "prio-down" : "");
+      var signals = [];
+      if (t.liked) signals.push("<span class='p-signal like'>♥ нравится</span>");
+      if (t.disliked) signals.push("<span class='p-signal dislike'>👎 не нравится</span>");
+      if (t.plays) {
+        signals.push("<span class='p-signal'>▶ " + Number(t.plays)
+          + (t.completed ? " (полных " + Number(t.completed) + ")" : "") + "</span>");
+      }
+      if (t.skips) signals.push("<span class='p-signal'>⏭ " + Number(t.skips) + "</span>");
+      if (!signals.length) signals.push("<span class='p-signal muted'>нет сигналов</span>");
+      return "<div class='priority-row'>"
+        + "<div class='priority-main'>"
+        + "<b>" + esc(t.title || "Без названия") + "</b>"
+        + "<span>" + esc(t.artist || "неизвестный исполнитель")
+        + (t.album ? " · " + esc(t.album) : "") + "</span>"
+        + "<div class='priority-signals'>" + signals.join("") + "</div>"
+        + "</div>"
+        + "<div class='priority-values'>"
+        + "<span class='priority-weight " + cls + "'>" + esc(fmtWeight(t.affinity))
+        + "<small>" + Number(t.weight_percent || 0) + "%</small></span>"
+        + "<span class='priority-rep'>реп. " + (Number(t.reputation) > 0 ? "+" : "")
+        + Number(t.reputation || 0).toFixed(2)
+        + " · увер. " + Number(t.confidence || 0).toFixed(1) + "</span>"
+        + "</div></div>";
+    }).join("");
+    var more = filtered.length > limit
+      ? "<button class='btn small' type='button' data-priority-more='" + id + "'>"
+        + "Показать ещё (" + (filtered.length - limit) + ")</button>"
+      : "";
+    var toggleAll = "<button class='btn small' type='button' data-priority-all='" + id + "'>"
+      + (showAll ? "Только с сигналами" : "Показать все треки (" + tracks.length + ")")
+      + "</button>";
+    return "<div class='priority-box'>"
+      + "<div class='priority-head'>"
+      + "<div><b>Веса приоритета треков</b>"
+      + "<div class='hint'>Множитель, с которым трек попадает в «Волну»: "
+      + "1.0 — как обычно, до 1.5 — чаще, до 0.15 — реже. "
+      + "Уверенность растёт с прослушиваниями: 1-е — 0.2, 2-е — 0.4, 3-е — 0.6, дальше 0.8 и 1.0. "
+      + "Лайк/дизлайк и полные прослушивания/скипы умножаются на уверенность.</div></div>"
+      + "<div class='priority-actions'>" + toggleAll + "</div>"
+      + "</div>"
+      + (shown.length
+        ? "<div class='priority-list'>" + rows + "</div>"
+        : "<div class='empty'><b>Пока пусто</b>У пользователя ещё нет оценок и прослушиваний.</div>")
+      + (more ? "<div class='priority-more'>" + more + "</div>" : "")
+      + "</div>";
+  }
+
+  function userCard(user) {
+    var id = Number(user.id);
+    var name = user.display_name || user.username || "пользователь";
+    var initial = String(name).slice(0, 1).toUpperCase() || "?";
+    var admin = user.is_admin ? "<span class='badge-admin'>админ</span>" : "";
+    var credential = state.credentials[id];
+    var credHtml = "";
+    if (credential) {
+      credHtml = "<div class='credential'>"
+        + "<div class='label'>Новый пароль — передайте его лично. Больше он не покажется.</div>"
+        + "<div class='pw'>" + esc(credential.password) + "</div>"
+        + "<div class='user-tools'>"
+        + "<button class='btn small primary' type='button' data-copy-pair='" + id + "'>Скопировать имя и пароль</button>"
+        + "<button class='btn small' type='button' data-copy-password='" + id + "'>Копировать пароль</button>"
+        + "</div>"
+        + "<p class='hint'>Старый пароль больше не действует. Если человек уже вошёл на телефоне, "
+        + "выходить и входить заново не нужно.</p>"
+        + "</div>";
+    }
+    var priorityOpen = !!state.priorityOpen[id];
+    var priorityHtml = priorityOpen
+      ? renderPriorityPanel(id, state.priority[id]) : "";
+    return "<div class='user-card' data-user='" + id + "'>"
+      + "<div class='user-top'>"
+      + "<div class='user-avatar'>" + esc(initial) + "</div>"
+      + "<div class='user-main'>"
+      + "<div class='user-login'>" + esc(user.username) + admin + "</div>"
+      + "<div class='user-name'>" + esc(name) + "</div>"
+      + "<div class='user-meta'>Создан: " + esc(fmtDate(user.created_at))
+      + " · Последний вход: " + esc(fmtDate(user.last_login)) + "</div>"
+      + prioritySummaryHtml(user.priority)
+      + "</div></div>"
+      + "<div class='user-tools'>"
+      + "<button class='btn small primary' type='button' data-user-pass='" + id + "'>Новый пароль</button>"
+      + "<button class='btn small' type='button' data-user-priority='" + id + "'>"
+      + (priorityOpen ? "Скрыть приоритеты" : "Приоритеты треков") + "</button>"
+      + "<button class='btn small' type='button' data-copy-login='" + id + "'>Копировать имя</button>"
+      + "</div>"
+      + credHtml
+      + priorityHtml
+      + "</div>";
+  }
+
+  function renderAdminUsers() {
+    var box = $("admin-users-list");
+    if (!box) return;
+    if (!state.adminUsers.length) {
+      box.innerHTML = emptyBlock("Пользователей нет",
+        "Зарегистрируйте первого пользователя на экране входа.");
+      return;
+    }
+    box.innerHTML = state.adminUsers.map(userCard).join("");
+  }
+
+  function loadAdminUsers() {
+    if (!state.admin) return Promise.resolve();
+    return api("/api/admin/users").then(function (data) {
+      state.adminUsers = (data && data.users) || [];
+      renderAdminUsers();
+    }).catch(function (error) {
+      var box = $("admin-users-list");
+      if (box) box.innerHTML = emptyBlock("Не удалось загрузить",
+        error.message || "Попробуйте обновить страницу.");
+    });
+  }
+
+  function toggleUserPriority(id) {
+    var open = !state.priorityOpen[id];
+    state.priorityOpen[id] = open;
+    if (!open) {
+      renderAdminUsers();
+      return;
+    }
+    var existing = state.priority[id];
+    if (existing && existing.data) {
+      renderAdminUsers();
+      return;
+    }
+    state.priority[id] = { loading: true };
+    renderAdminUsers();
+    api("/api/admin/users/" + id + "/priority").then(function (data) {
+      state.priority[id] = { data: data };
+      renderAdminUsers();
+    }).catch(function (error) {
+      state.priority[id] = { error: error.message || "ошибка" };
+      renderAdminUsers();
+    });
+  }
+
+  function resetAdminPassword(id) {
+    var user = findAdminUser(id);
+    if (!user) return;
+    var name = user.display_name || user.username || "пользователя";
+    if (!window.confirm("Создать новый пароль для «" + name + "»?\n\n"
+        + "Старый пароль сразу перестанет работать.")) return;
+    var button = document.querySelector("[data-user-pass='" + id + "']");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Создаём…";
+    }
+    api("/api/admin/users/" + id + "/password", { method: "POST", body: {} })
+      .then(function (data) {
+        state.credentials[id] = {
+          username: data.username,
+          password: data.password
+        };
+        renderAdminUsers();
+        toast("Новый пароль для «" + name + "» создан", "ok");
+      })
+      .catch(function (error) {
+        toast(error.message, "bad");
+        renderAdminUsers();
+      });
   }
 
   /* ---------- карточки запросов ---------- */
@@ -581,6 +836,56 @@
     }
   });
 
+  var adminUsersList = $("admin-users-list");
+  if (adminUsersList) {
+    adminUsersList.addEventListener("click", function (event) {
+      var reset = event.target.closest("[data-user-pass]");
+      if (reset) {
+        resetAdminPassword(reset.getAttribute("data-user-pass"));
+        return;
+      }
+      var priority = event.target.closest("[data-user-priority]");
+      if (priority) {
+        toggleUserPriority(Number(priority.getAttribute("data-user-priority")));
+        return;
+      }
+      var more = event.target.closest("[data-priority-more]");
+      if (more) {
+        var mid = Number(more.getAttribute("data-priority-more"));
+        state.priorityLimit[mid] = (state.priorityLimit[mid] || 20) + 30;
+        renderAdminUsers();
+        return;
+      }
+      var allBtn = event.target.closest("[data-priority-all]");
+      if (allBtn) {
+        var aid = Number(allBtn.getAttribute("data-priority-all"));
+        state.priorityAll[aid] = !state.priorityAll[aid];
+        state.priorityLimit[aid] = 20;
+        renderAdminUsers();
+        return;
+      }
+      var login = event.target.closest("[data-copy-login]");
+      if (login) {
+        var loginUser = findAdminUser(login.getAttribute("data-copy-login"));
+        if (loginUser) copyText(loginUser.username);
+        return;
+      }
+      var password = event.target.closest("[data-copy-password]");
+      if (password) {
+        var cred = state.credentials[Number(password.getAttribute("data-copy-password"))];
+        if (cred) copyText(cred.password);
+        return;
+      }
+      var pair = event.target.closest("[data-copy-pair]");
+      if (pair) {
+        var pairCred = state.credentials[Number(pair.getAttribute("data-copy-pair"))];
+        if (pairCred) {
+          copyText("MyMusic\nИмя: " + pairCred.username + "\nПароль: " + pairCred.password);
+        }
+      }
+    });
+  }
+
   function poll() {
     if (document.hidden || !state.me) return;
     api("/api/share/incoming").then(function (data) {
@@ -616,8 +921,10 @@
       state.admin = !!(status.user && status.user.is_admin);
       $("who").textContent = state.me.display_name || state.me.username || "";
       $("admin-box").classList.toggle("hidden", !state.admin);
+      $("tab-users").classList.toggle("hidden", !state.admin);
       return Promise.all([
-        loadUsers(), loadShare(), loadLibraryRequests(), searchTracks("")
+        loadUsers(), loadShare(), loadLibraryRequests(), searchTracks(""),
+        state.admin ? loadAdminUsers() : Promise.resolve()
       ]);
     }).catch(function (error) {
       if (error.status === 401) { showLogin(); return; }

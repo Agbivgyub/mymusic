@@ -38,6 +38,7 @@
   } catch (error) { /* ignore */ }
 })();
 </script>
+<div id="app-rotator" class="app-rotator">
 <div class="app">
   <aside class="sidebar" id="sidebar">
     <div class="brand">
@@ -61,6 +62,10 @@
       <button class="nav-item" data-view="library" data-ui="nav-library">
         <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>
         <span>Коллекция</span>
+      </button>
+      <button class="nav-item" data-view="videos" data-ui="nav-videos">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4zM10 9.5l5 2.5-5 2.5z"/></svg>
+        <span>Видео</span>
       </button>
     </nav>
 
@@ -91,11 +96,11 @@
       </button>
       <button class="ghost-btn hidden" id="youtube-btn" type="button" data-ui="youtube-btn">
         <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4zM10 9.5l5 2.5-5 2.5z"/></svg>
-        <span>Скачать с YouTube</span>
+        <span>Скачать с YouTube (аудио/видео)</span>
       </button>
       <button class="ghost-btn" id="app-settings-btn" type="button" data-ui="app-settings-btn">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-        <span>Настройки / оформление</span>
+        <span>Настройки</span>
       </button>
       <button class="ghost-btn hidden" id="appearance-btn" type="button" data-ui="appearance-btn" aria-hidden="true" tabindex="-1">
         <span>Оформление</span>
@@ -306,8 +311,9 @@
   <div class="yt-card appearance-card">
     <div class="yt-head">
       <div>
-        <h2 id="appearance-title">Оформление</h2>
-        <p>Тема и видимые элементы. Настройки сохраняются в этом браузере/приложении.</p>
+        <h2 id="appearance-title">Настройки</h2>
+        <p>Темы, внешний вид и настройки приложения. Сохраняются в этом
+          браузере или приложении.</p>
       </div>
       <button class="icon-btn" id="appearance-close" type="button" title="Закрыть" aria-label="Закрыть">
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -317,6 +323,31 @@
     <div class="yt-actions">
       <button type="button" class="btn ghost" id="appearance-reset">Сбросить</button>
       <button type="button" class="btn primary" id="appearance-done">Готово</button>
+    </div>
+  </div>
+</div>
+
+<div class="yt-modal hidden" id="wave-filter-modal" role="dialog" aria-modal="true" aria-labelledby="wave-filter-title">
+  <div class="yt-backdrop" data-wave-filter-close></div>
+  <div class="yt-card wave-filter-card">
+    <div class="yt-head">
+      <div>
+        <h2 id="wave-filter-title">Фильтр волны</h2>
+        <p>Уберите исполнителей и жанры, которые не должны попадать в волну.
+          <span id="wave-filter-count">Ничего не исключено</span></p>
+      </div>
+      <button class="icon-btn" id="wave-filter-close" type="button" title="Закрыть" aria-label="Закрыть">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="wave-filter-search">
+      <input type="search" id="wave-filter-search" placeholder="Найти исполнителя или жанр"
+             autocomplete="off" spellcheck="false" aria-label="Поиск по фильтру волны">
+    </div>
+    <div id="wave-filter-body"></div>
+    <div class="yt-actions">
+      <button type="button" class="btn ghost" id="wave-filter-reset" data-action="reset-wave-filter">Сбросить всё</button>
+      <button type="button" class="btn primary" id="wave-filter-done">Готово</button>
     </div>
   </div>
 </div>
@@ -343,6 +374,25 @@
         на вас — сервер не проверяет права на контент.</p>
     </div>
 
+    <div class="yt-help">
+      <div class="yt-help-title">Как скачать музыку — 4 шага</div>
+      <ol>
+        <li>Откройте YouTube и найдите нужную песню.</li>
+        <li>Нажмите «Поделиться» → «Скопировать ссылку». В браузере можно просто
+          скопировать адрес из верхней строки.</li>
+        <li>Вернитесь в MyMusic и вставьте ссылку в поле ниже.</li>
+        <li>Поставьте галочку, нажмите «Скачать» и дождитесь надписи
+          «Файл сохранён».</li>
+      </ol>
+      <p class="yt-help-warn"><b>Личный плейлист YouTube не подойдёт.</b>
+        MyMusic не входит в ваш аккаунт YouTube, поэтому ваши личные плейлисты
+        ему недоступны. Можно скачать отдельное видео или публичный плейлист.
+        Ссылка из плейлиста вида <code>watch?v=…&amp;list=…</code> скачает
+        только это одно видео.</p>
+      <p>На телефоне файл попадёт в папку «Music/MyMusic», на компьютере —
+        в «Загрузки». В общую фонотеку музыку добавляет только администратор.</p>
+    </div>
+
     <form id="yt-form" autocomplete="off">
       <div class="yt-targets" id="yt-targets" role="tablist" aria-label="Куда сохранить">
         <button type="button" class="yt-target active" data-yt-target="device" role="tab" aria-selected="true">
@@ -350,6 +400,14 @@
         </button>
         <button type="button" class="yt-target hidden" data-yt-target="library" role="tab" aria-selected="false" id="yt-target-library">
           В общую фонотеку
+        </button>
+      </div>
+      <div class="yt-targets" id="yt-kinds" role="tablist" aria-label="Что скачать">
+        <button type="button" class="yt-target active" data-yt-kind="audio" role="tab" aria-selected="true">
+          Только аудио (MP3)
+        </button>
+        <button type="button" class="yt-target" data-yt-kind="video" role="tab" aria-selected="false">
+          Видео (MP4)
         </button>
       </div>
       <p class="yt-target-note" id="yt-target-note">
@@ -385,7 +443,9 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="ui-tooltip" id="ui-tooltip" role="tooltip"></div>
 <div class="sidebar-scrim" id="sidebar-scrim"></div>
+</div>
 <audio id="audio" preload="metadata"></audio>
 <script src="/app.js"></script>
 </body>

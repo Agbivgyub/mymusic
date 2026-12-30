@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
+    android:background="?attr/mmBg"
     android:fillViewport="true">
 
     <LinearLayout
@@ -30,7 +30,7 @@
                 android:focusable="true"
                 android:gravity="center"
                 android:text="‹"
-                android:textColor="@color/text"
+                android:textColor="?attr/mmText"
                 android:textSize="30sp" />
 
             <TextView
@@ -39,7 +39,7 @@
                 android:layout_marginStart="8dp"
                 android:fontFamily="sans-serif-medium"
                 android:text="@string/server_settings"
-                android:textColor="@color/text"
+                android:textColor="?attr/mmText"
                 android:textSize="20sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -50,7 +50,7 @@
             android:layout_marginTop="18dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/server_hint"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="14sp" />
 
         <EditText
@@ -69,8 +69,8 @@
             android:paddingEnd="14dp"
             android:selectAllOnFocus="false"
             android:singleLine="true"
-            android:textColor="@color/text"
-            android:textColorHint="@color/muted_2"
+            android:textColor="?attr/mmText"
+            android:textColorHint="?attr/mmMuted2"
             android:textSize="14sp" />
 
         <TextView
@@ -79,7 +79,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:lineSpacingExtra="3dp"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="13sp"
             android:visibility="gone" />
 
@@ -93,7 +93,7 @@
             android:stateListAnimator="@null"
             android:text="@string/check_connection"
             android:textAllCaps="false"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="15sp" />
 
         <Button
@@ -106,7 +106,7 @@
             android:stateListAnimator="@null"
             android:text="@string/save"
             android:textAllCaps="false"
-            android:textColor="@color/accent_dark"
+            android:textColor="?attr/mmOnAccent"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -121,8 +121,21 @@
             android:stateListAnimator="@null"
             android:text="@string/reset"
             android:textAllCaps="false"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/appearance_settings"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/btn_ghost"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="@string/appearance_settings"
+            android:textAllCaps="false"
+            android:textColor="?attr/mmText"
+            android:textSize="15sp" />
 
         <TextView
             android:layout_width="match_parent"
@@ -130,7 +143,7 @@
             android:layout_marginTop="28dp"
             android:fontFamily="sans-serif-medium"
             android:text="@string/battery_title"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -141,7 +154,7 @@
             android:layout_marginTop="10dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/battery_hint"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="14sp" />
 
         <Button
@@ -154,7 +167,7 @@
             android:stateListAnimator="@null"
             android:text="@string/battery_allow"
             android:textAllCaps="false"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="15sp" />
 
         <TextView
@@ -163,7 +176,7 @@
             android:layout_marginTop="26dp"
             android:fontFamily="sans-serif-medium"
             android:text="@string/downloads_title"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -173,7 +186,7 @@
             android:layout_marginTop="10dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/downloads_hint"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="14sp" />
 
         <TextView
@@ -181,7 +194,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:text="@string/downloads_folder"
-            android:textColor="@color/muted_2"
+            android:textColor="?attr/mmMuted2"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -197,7 +210,7 @@
             android:paddingTop="11dp"
             android:paddingEnd="14dp"
             android:paddingBottom="11dp"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textIsSelectable="true"
             android:textSize="12sp" />
 
@@ -208,7 +221,7 @@
             android:layout_marginTop="10dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/storage_fallback"
-            android:textColor="@color/danger"
+            android:textColor="?attr/mmDanger"
             android:textSize="13sp"
             android:visibility="gone" />
 
@@ -222,7 +235,7 @@
             android:stateListAnimator="@null"
             android:text="@string/storage_permission"
             android:textAllCaps="false"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="15sp"
             android:visibility="gone" />
 
@@ -236,7 +249,7 @@
             android:stateListAnimator="@null"
             android:text="@string/refresh_local"
             android:textAllCaps="false"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="15sp" />
 
         <TextView
@@ -245,7 +258,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="@string/downloads_empty"
-            android:textColor="@color/muted_2"
+            android:textColor="?attr/mmMuted2"
             android:textSize="13sp" />
 
         <Button
@@ -258,7 +271,7 @@
             android:stateListAnimator="@null"
             android:text="@string/clear_downloads"
             android:textAllCaps="false"
-            android:textColor="@color/danger"
+            android:textColor="?attr/mmDanger"
             android:textSize="15sp" />
 
         <TextView
@@ -267,7 +280,7 @@
             android:layout_marginTop="26dp"
             android:fontFamily="sans-serif-medium"
             android:text="@string/bluetooth_title"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -277,7 +290,7 @@
             android:layout_marginTop="10dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/bluetooth_hint"
-            android:textColor="@color/muted"
+            android:textColor="?attr/mmMuted"
             android:textSize="14sp" />
 
         <Switch
@@ -288,8 +301,53 @@
             android:paddingTop="10dp"
             android:paddingBottom="10dp"
             android:text="@string/bluetooth_auto"
-            android:textColor="@color/text"
+            android:textColor="?attr/mmText"
             android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="26dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/update_title"
+            android:textColor="?attr/mmText"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/update_info"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:lineSpacingExtra="4dp"
+            android:text="@string/update_checking"
+            android:textColor="?attr/mmMuted"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/update_button"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/btn_accent"
+            android:enabled="false"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="@string/update_latest"
+            android:textAllCaps="false"
+            android:textColor="?attr/mmOnAccent"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/update_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:lineSpacingExtra="4dp"
+            android:textColor="?attr/mmMuted"
+            android:textSize="13sp"
+            android:visibility="gone" />
 
         <TextView
             android:layout_width="match_parent"
@@ -297,7 +355,7 @@
             android:layout_marginTop="22dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/tailscale_hint"
-            android:textColor="@color/muted_2"
+            android:textColor="?attr/mmMuted2"
             android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

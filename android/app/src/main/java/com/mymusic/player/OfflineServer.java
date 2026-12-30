@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -376,6 +377,9 @@ public final class OfflineServer {
         if ("POST".equals(request.method)) {
             return apiPost(request);
         }
+        if ("DELETE".equals(request.method)) {
+            return apiDelete(request);
+        }
         if (!"GET".equals(request.method) && !"HEAD".equals(request.method)) {
             return json(405, "method not allowed");
         }
@@ -396,6 +400,9 @@ public final class OfflineServer {
         if ("/api/wave".equals(path)) {
             return json(wave(request.query));
         }
+        if ("/api/wave/filters".equals(path)) {
+            return json(waveFilters());
+        }
         if ("/api/collection".equals(path) || path.startsWith("/api/collection/")) {
             String key = path.startsWith("/api/collection/")
                     ? path.substring("/api/collection/".length())
@@ -411,6 +418,31 @@ public final class OfflineServer {
         if (path.startsWith("/api/audio/")) {
             return audio(request, idFromPath(path));
         }
+        if ("/api/videos".equals(path)) {
+            JSONArray videos = new JSONArray();
+            for (JSONObject video : store.doneVideos()) {
+                videos.put(video);
+            }
+            return json(new JSONObject().put("videos", videos));
+        }
+        if (path.startsWith("/api/videos/")) {
+            JSONObject video = store.videoJson(idFromPath(path));
+            return video == null ? json(404, "video not found")
+                    : json(new JSONObject().put("video", video));
+        }
+        if (path.startsWith("/api/video/")) {
+            return video(request, idFromPath(path));
+        }
+        return json(404, "not found");
+    }
+
+    private Response apiDelete(Request request) throws Exception {
+        String path = request.path;
+        if (path.startsWith("/api/videos/")) {
+            long id = idFromPath(path);
+            store.removeVideo(id);
+            return json(new JSONObject().put("ok", true));
+        }
         return json(404, "not found");
     }
 
@@ -425,8 +457,19 @@ public final class OfflineServer {
             store.setLiked(id, liked, true);
             return json(new JSONObject().put("ok", true).put("id", id).put("liked", liked));
         }
+        if ("/api/dislike".equals(request.path)) {
+            long id = body.optLong("id", 0);
+            boolean disliked = body.optBoolean("disliked", false);
+            store.setDisliked(id, disliked, true);
+            return json(new JSONObject().put("ok", true).put("id", id).put("disliked", disliked));
+        }
         if ("/api/play".equals(request.path)) {
-            store.recordPlay(body.optLong("id", 0));
+            long id = body.optLong("id", 0);
+            if (body.optBoolean("finish", false)) {
+                store.finishPlay(id, body.optBoolean("completed", false));
+            } else {
+                store.recordPlay(id);
+            }
             return json(new JSONObject().put("ok", true));
         }
         if ("/api/skip".equals(request.path)) {
@@ -435,6 +478,17 @@ public final class OfflineServer {
         }
         if ("/api/scan".equals(request.path)) {
             return json(new JSONObject().put("started", false).put("scan", scanState()));
+        }
+        if (request.path.startsWith("/api/video/")
+                && request.path.endsWith("/play")) {
+            String tail = request.path.substring("/api/video/".length(),
+                    request.path.length() - "/play".length());
+            try {
+                store.recordVideoPlay(Long.parseLong(tail));
+                return json(new JSONObject().put("ok", true));
+            } catch (NumberFormatException ignored) {
+                return json(404, "video not found");
+            }
         }
         return json(404, "not found");
     }
@@ -491,6 +545,12 @@ public final class OfflineServer {
                 right.optDouble("last_played", 0), left.optDouble("last_played", 0)));
 
         List<JSONObject> collections = new ArrayList<>();
+        List<JSONObject> newest = new ArrayList<>(tracks);
+        newest.sort((left, right) -> Double.compare(
+                right.optDouble("added_at", 0), left.optDouble("added_at", 0)));
+        if (newest.size() > 20) newest = new ArrayList<>(newest.subList(0, 20));
+        collections.add(collectionPayload("new", "Новое",
+                "Последние " + newest.size() + " новых треков — оцените, что нравится", newest, 4));
         collections.add(collectionPayload("offline:all", "Скачанное",
                 "Музыка на телефоне — доступна без сервера", tracks, 4));
         if (!liked.isEmpty()) {
@@ -555,8 +615,10 @@ public final class OfflineServer {
         }
 
         JSONArray likedIds = new JSONArray();
-        for (JSONObject track : liked) {
-            likedIds.put(track.optLong("id"));
+        JSONArray dislikedIds = new JSONArray();
+        for (JSONObject track : tracks) {
+            if (track.optBoolean("liked", false)) likedIds.put(track.optLong("id"));
+            if (track.optBoolean("disliked", false)) dislikedIds.put(track.optLong("id"));
         }
 
         return new JSONObject()
@@ -570,7 +632,9 @@ public final class OfflineServer {
                 .put("recent", new JSONArray(recent))
                 .put("artists", new JSONArray(artists))
                 .put("liked_ids", likedIds)
+                .put("disliked_ids", dislikedIds)
                 .put("continuation", new JSONArray(continuation))
+                .put("videos_count", store.videoCount())
                 .put("offline", true);
     }
 
@@ -640,6 +704,8 @@ public final class OfflineServer {
                 // ignore
             }
         }
+        Set<String> excludedArtists = lowerList(query.get("not_artists"));
+        Set<String> excludedGenres = lowerList(query.get("not_genres"));
         long seedId = 0;
         try {
             seedId = Long.parseLong(query.getOrDefault("seed", "0"));
@@ -650,9 +716,18 @@ public final class OfflineServer {
         List<JSONObject> candidates = new ArrayList<>();
         for (JSONObject entry : store.doneTracks()) {
             long id = entry.optLong("id", 0);
-            if (!exclude.contains(id) && id != seedId) {
-                candidates.add(entry);
+            if (exclude.contains(id) || id == seedId) {
+                continue;
             }
+            if (!excludedArtists.isEmpty()
+                    && excludedArtists.contains(
+                    entry.optString("artist", "").trim().toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            if (!excludedGenres.isEmpty() && hasExcludedGenre(entry, excludedGenres)) {
+                continue;
+            }
+            candidates.add(entry);
         }
         if (candidates.isEmpty()) {
             return new JSONObject().put("seed", JSONObject.NULL).put("tracks", new JSONArray());
@@ -661,9 +736,16 @@ public final class OfflineServer {
         if (seed != null) {
             final JSONObject reference = seed;
             candidates.sort((left, right) -> Double.compare(
-                    similarity(reference, left), similarity(reference, right)));
+                    similarity(reference, left) / affinity(left),
+                    similarity(reference, right) / affinity(right)));
         } else {
-            Collections.shuffle(candidates);
+            final Map<JSONObject, Double> keys = new HashMap<>();
+            for (JSONObject candidate : candidates) {
+                double w = Math.max(0.15, affinity(candidate));
+                keys.put(candidate, Math.pow(Math.random(), 1.0 / w));
+            }
+            candidates.sort((left, right) -> Double.compare(
+                    keys.get(right), keys.get(left)));
         }
 
         JSONArray tracks = new JSONArray();
@@ -676,6 +758,104 @@ public final class OfflineServer {
         return new JSONObject()
                 .put("seed", seedId > 0 ? seedId : JSONObject.NULL)
                 .put("tracks", tracks);
+    }
+
+    /** Список из query: JSON-массив или строка через запятую. */
+    private static Set<String> lowerList(String raw) {
+        Set<String> out = new HashSet<>();
+        if (raw == null || raw.trim().isEmpty()) {
+            return out;
+        }
+        try {
+            JSONArray array = new JSONArray(raw);
+            for (int i = 0; i < array.length(); i += 1) {
+                String value = array.optString(i, "").trim();
+                if (!value.isEmpty()) {
+                    out.add(value.toLowerCase(Locale.ROOT));
+                }
+            }
+            return out;
+        } catch (Exception ignored) {
+            // Старый клиент мог прислать просто строку через запятую.
+        }
+        for (String part : raw.split(",")) {
+            String value = part.trim();
+            if (!value.isEmpty()) {
+                out.add(value.toLowerCase(Locale.ROOT));
+            }
+        }
+        return out;
+    }
+
+    private static boolean hasExcludedGenre(JSONObject entry, Set<String> excluded) {
+        for (String part : entry.optString("genre", "").split("[,;/]")) {
+            String name = part.trim().toLowerCase(Locale.ROOT);
+            if (!name.isEmpty() && excluded.contains(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Все исполнители и жанры скачанной музыки для фильтра волны. */
+    private JSONObject waveFilters() throws Exception {
+        Map<String, Integer> artistCounts = new HashMap<>();
+        Map<String, String> artistNames = new HashMap<>();
+        Map<String, Integer> genreCounts = new HashMap<>();
+        Map<String, String> genreNames = new HashMap<>();
+        for (JSONObject entry : store.doneTracks()) {
+            String artist = entry.optString("artist", "").trim();
+            if (!artist.isEmpty()) {
+                String key = artist.toLowerCase(Locale.ROOT);
+                artistNames.putIfAbsent(key, artist);
+                artistCounts.put(key, artistCounts.getOrDefault(key, 0) + 1);
+            }
+            Set<String> seen = new HashSet<>();
+            for (String part : entry.optString("genre", "").split("[,;/]")) {
+                String name = part.trim();
+                String key = name.toLowerCase(Locale.ROOT);
+                if (name.isEmpty() || !seen.add(key)) {
+                    continue;
+                }
+                genreNames.putIfAbsent(key, name);
+                genreCounts.put(key, genreCounts.getOrDefault(key, 0) + 1);
+            }
+        }
+        return new JSONObject()
+                .put("artists", countArray(artistCounts, artistNames))
+                .put("genres", countArray(genreCounts, genreNames));
+    }
+
+    private static JSONArray countArray(Map<String, Integer> counts, Map<String, String> names)
+            throws Exception {
+        List<JSONObject> items = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            items.add(new JSONObject()
+                    .put("name", names.getOrDefault(entry.getKey(), entry.getKey()))
+                    .put("count", entry.getValue()));
+        }
+        items.sort((left, right) -> {
+            int byCount = Integer.compare(
+                    right.optInt("count", 0), left.optInt("count", 0));
+            if (byCount != 0) {
+                return byCount;
+            }
+            return left.optString("name", "").compareToIgnoreCase(
+                    right.optString("name", ""));
+        });
+        return new JSONArray(items);
+    }
+
+    private static double affinity(JSONObject entry) {
+        long plays = entry.optLong("play_count", 0);
+        long completed = entry.optLong("completed_plays", 0);
+        long skips = entry.optLong("skip_count", 0);
+        double confidence = plays <= 0 ? 0.1 : Math.min(1.0, 0.2 * plays);
+        double explicit = (entry.optBoolean("liked", false) ? 1.0 : 0.0)
+                - (entry.optBoolean("disliked", false) ? 1.0 : 0.0);
+        double implicit = plays > 0 ? (double) completed / plays - (double) skips / (plays + skips) * 0.5 : 0.0;
+        double rep = Math.max(-1.0, Math.min(1.0, (explicit * 0.7 + implicit * 0.3) * confidence));
+        return rep >= 0 ? 1.0 + 0.5 * rep : Math.max(0.15, 1.0 + 0.85 * rep);
     }
 
     private static double similarity(JSONObject seed, JSONObject candidate) {
@@ -697,7 +877,14 @@ public final class OfflineServer {
         List<JSONObject> selected = new ArrayList<>();
         String title = "Скачанное";
         String description = "Музыка на телефоне";
-        if ("offline:all".equals(key)) {
+        if ("new".equals(key)) {
+            title = "Новое";
+            description = "Последние добавленные треки — оцените, что нравится";
+            selected = new ArrayList<>(store.doneTracks());
+            selected.sort((left, right) -> Double.compare(
+                    right.optDouble("added_at", 0), left.optDouble("added_at", 0)));
+            if (selected.size() > 20) selected = new ArrayList<>(selected.subList(0, 20));
+        } else if ("offline:all".equals(key)) {
             selected = store.doneTracks();
         } else if ("offline:liked".equals(key)) {
             title = "Любимое офлайн";
@@ -764,7 +951,7 @@ public final class OfflineServer {
                 "id", "title", "artist", "album", "album_artist", "genre", "year",
                 "track_no", "disc_no", "duration", "bpm", "energy", "danceability",
                 "valence", "brightness", "loudness", "key_index", "key_mode", "key",
-                "play_count", "last_played", "added_at",
+                "play_count", "completed_plays", "last_played", "skip_count", "added_at",
         };
         for (String field : fields) {
             if (entry.has(field)) {
@@ -775,6 +962,7 @@ public final class OfflineServer {
         track.put("cover_url", cover.isEmpty() ? "" : "/api/cover/" + cover);
         track.put("audio_url", "/api/audio/" + entry.optLong("id", 0));
         track.put("liked", entry.optBoolean("liked", false));
+        track.put("disliked", entry.optBoolean("disliked", false));
         track.put("ext", entry.optString("ext", ""));
         track.put("file_size", entry.optLong("bytes", entry.optLong("downloaded", 0)));
         track.put("offline", true);
@@ -790,7 +978,8 @@ public final class OfflineServer {
                 .put("duration", track.optDouble("duration", 0))
                 .put("cover_url", track.optString("cover_url", ""))
                 .put("audio_url", track.optString("audio_url", ""))
-                .put("liked", track.optBoolean("liked", false));
+                .put("liked", track.optBoolean("liked", false))
+                .put("disliked", track.optBoolean("disliked", false));
     }
 
     private JSONObject findEntry(long id) {
@@ -855,6 +1044,16 @@ public final class OfflineServer {
 
     private Response audio(Request request, long id) throws Exception {
         File file = store.audioFile(id);
+        return serveFileRange(request, file,
+                mimeForAudio(store.mime(id), file == null ? "" : file.getName()), "no-cache");
+    }
+
+    private Response video(Request request, long id) throws Exception {
+        return serveFileRange(request, store.videoFile(id), store.videoMime(id), "no-cache");
+    }
+
+    private Response serveFileRange(Request request, File file, String mime,
+                                    String cacheControl) throws Exception {
         if (file == null || !file.isFile()) {
             return json(404, "file missing");
         }
@@ -899,12 +1098,12 @@ public final class OfflineServer {
 
         Response response = new Response();
         response.status = status;
-        response.contentType = mimeForAudio(store.mime(id), file.getName());
+        response.contentType = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
         response.file = file;
         response.start = start;
         response.end = end;
         response.total = size;
-        response.cacheControl = "no-cache";
+        response.cacheControl = cacheControl;
         return response;
     }
 
@@ -912,7 +1111,7 @@ public final class OfflineServer {
         if (stored != null && !stored.isEmpty()) {
             return stored;
         }
-        String name = filename.toLowerCase();
+        String name = filename.toLowerCase(Locale.ROOT);
         if (name.endsWith(".flac")) {
             return "audio/flac";
         }
@@ -927,6 +1126,9 @@ public final class OfflineServer {
         }
         if (name.endsWith(".wav")) {
             return "audio/wav";
+        }
+        if (name.endsWith(".webm")) {
+            return "audio/webm";
         }
         return "audio/mpeg";
     }

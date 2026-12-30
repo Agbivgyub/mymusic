@@ -179,7 +179,10 @@ def _parse_filename(stem: str) -> tuple[str, str]:
         elif first[:1] in "\"'«“":
             # «Мама, мы все тяжело больны» - Кино
             artist, title = second, " - ".join([first, *core[2:]])
-        elif _ARTIST_DJ.match(first) or re.search(r",|&|\bx\b", first, re.I):
+        elif _ARTIST_DJ.match(first) or re.search(r",|&|\bx\b|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bpres\.?\b", first, re.I):
+            artist, title = first, " - ".join(core[1:])
+        elif re.search(r"\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bpres\.?\b", second, re.I) and not re.search(r"\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bpres\.?\b", first, re.I):
+            # "Burito feat. Ёлка - Ты знаешь" => артист слева
             artist, title = first, " - ".join(core[1:])
         elif len(first) > 34 and len(second) <= 24:
             artist, title = second, " - ".join([first, *core[2:]])
@@ -305,6 +308,26 @@ def probe_track(path: Path) -> dict[str, Any]:
     album_artist = album_artist or artist
     if not title:
         title = parsed_title
+
+    # Авто-исправление перепутанных полей ("Исполнитель - Название" в title,
+    # имя канала YouTube в artist, одинаковые title/artist и т.п.).
+    try:
+        from . import metadata as _metadata
+        fix = _metadata.local_fix({
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "path": str(path),
+        })
+        if fix:
+            if fix.get("artist"):
+                artist = _clean_artist(fix["artist"]) or artist
+            if fix.get("title"):
+                title = fix["title"]
+            if not album_artist or _metadata._looks_like_channel(album_artist):
+                album_artist = artist
+    except Exception:
+        pass
 
     st = path.stat()
     values: dict[str, Any] = {

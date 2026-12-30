@@ -391,20 +391,46 @@ def run(url: str, on_close=None, icon_source: Path | str | None = None,
 
 
 def activate_existing() -> bool:
-    """Показать окно уже запущенного экземпляра (если он есть)."""
+    """Показать окно уже запущенного экземпляра (если он есть).
+
+    Важно не создавать здесь Gtk.Application: даже неудачная попытка
+    register() оставляет в этом процессе экспортированный D-Bus-путь
+    ``/io/github/mymusic/MyMusic``. После этого следующий вызов run()
+    не может зарегистрировать своё приложение, и окно не открывается.
+    Поэтому проверяем владельца имени через обычный Gio.DBusConnection.
+    """
     stack = _stack()
     if stack is None:
         return False
-    Gtk, Gio = stack.Gtk, stack.Gio
-    application = Gtk.Application(application_id=APP_ID,
-                                  flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+    Gio, GLib = stack.Gio, stack.GLib
     try:
-        if not application.register(None):
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        owner_result = bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            GLib.Variant("(s)", (APP_ID,)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            1500,
+            None,
+        )
+        owner = owner_result.unpack()[0]
+        if not owner:
             return False
-        if application.get_is_remote():
-            application.activate()
-            return True
-        application.unregister()
-    except Exception:  # noqa: BLE001
+        object_path = "/" + APP_ID.replace(".", "/")
+        bus.call_sync(
+            owner,
+            object_path,
+            "org.gtk.Application",
+            "Activate",
+            GLib.Variant("(a{sv})", ({},)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        return True
+    except Exception:  # noqa: BLE001 — нет окна или нет сессионного D-Bus
         return False
-    return False

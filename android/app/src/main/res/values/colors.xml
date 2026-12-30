@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Базовая (графитовая) тема. Остальные темы переопределяют эти цвета. -->
     <color name="bg">#101014</color>
     <color name="bg_soft">#0c0c11</color>
     <color name="panel">#1b1b24</color>
@@ -11,4 +12,52 @@
     <color name="accent_dark">#17130a</color>
     <color name="danger">#ff8a8a</color>
     <color name="launcher_bg">#ffd54a</color>
+
+    <!-- Графит -->
+    <color name="mm_bg">#101014</color>
+    <color name="mm_panel">#1b1b24</color>
+    <color name="mm_line">#2b2b37</color>
+    <color name="mm_text">#f2f2f7</color>
+    <color name="mm_muted">#9a9aad</color>
+    <color name="mm_muted_2">#6f6f82</color>
+    <color name="mm_accent">#ffdd55</color>
+    <color name="mm_on_accent">#17130a</color>
+    <color name="mm_danger">#ff8a8a</color>
+    <color name="mm_input">#1b1b24</color>
+
+    <!-- Океан -->
+    <color name="mm_bg_ocean">#081018</color>
+    <color name="mm_panel_ocean">#12202e</color>
+    <color name="mm_line_ocean">#1d3448</color>
+    <color name="mm_text_ocean">#eef7ff</color>
+    <color name="mm_muted_ocean">#93a9bd</color>
+    <color name="mm_muted_2_ocean">#5f7a90</color>
+    <color name="mm_accent_ocean">#67d4ff</color>
+    <color name="mm_on_accent_ocean">#041821</color>
+    <color name="mm_danger_ocean">#ff9aa9</color>
+    <color name="mm_input_ocean">#0f1e2b</color>
+
+    <!-- Фиолет -->
+    <color name="mm_bg_violet">#100d16</color>
+    <color name="mm_panel_violet">#1d1828</color>
+    <color name="mm_line_violet">#332a45</color>
+    <color name="mm_text_violet">#f7f3ff</color>
+    <color name="mm_muted_violet">#aaa0be</color>
+    <color name="mm_muted_2_violet">#7a7090</color>
+    <color name="mm_accent_violet">#c79bff</color>
+    <color name="mm_on_accent_violet">#1a1024</color>
+    <color name="mm_danger_violet">#ff9aa9</color>
+    <color name="mm_input_violet">#181322</color>
+
+    <!-- Светлая -->
+    <color name="mm_bg_light">#f5f3ee</color>
+    <color name="mm_panel_light">#ffffff</color>
+    <color name="mm_line_light">#d8d1c4</color>
+    <color name="mm_text_light">#1f1d19</color>
+    <color name="mm_muted_light">#666055</color>
+    <color name="mm_muted_2_light">#8a8275</color>
+    <color name="mm_accent_light">#d69a00</color>
+    <color name="mm_on_accent_light">#2a1f00</color>
+    <color name="mm_danger_light">#b23b2e</color>
+    <color name="mm_input_light">#ece8e0</color>
 </resources>

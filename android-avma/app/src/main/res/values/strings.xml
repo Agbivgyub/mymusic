@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AVMA</string>
+    <string name="assistant_name">AVMA</string>
+    <string name="assistant_subtitle">Свой голосовой помощник: время и погода</string>
+    <string name="status_idle">AVMA готова. Нажмите «Включить».</string>
+    <string name="start_listening">Включить прослушивание</string>
+    <string name="stop_listening">Выключить прослушивание</string>
+    <string name="voice_hint">Скажите: «АВМА, время» или «АВМА, погода в Москве». После wake-word можно просто сказать «погода» или «время».</string>
+    <string name="command_hint">Команда текстом: погода или время</string>
+    <string name="say_command">Сказать</string>
+    <string name="time_button">Время</string>
+    <string name="weather_button">Погода</string>
+    <string name="city_hint">Город по умолчанию — используется, если нет геолокации.</string>
+    <string name="city_field_hint">Например: Москва</string>
+    <string name="save_city">Сохранить город</string>
+    <string name="permissions">Разрешения</string>
+    <string name="pc_hint">ПК для распознавания речи (если доступен по сети, AVMA использует его; иначе — встроенный распознаватель).</string>
+    <string name="pc_host_hint">IP ПК, например 192.168.1.50</string>
+    <string name="pc_port_hint">Порт STT ПК, например 8767</string>
+    <string name="save_pc">Сохранить настройки ПК</string>
+    <string name="privacy_note">AVMA слушает только после включения. Микрофон выключается, пока она говорит. Погода: Open-Meteo, без ключа.</string>
+</resources>

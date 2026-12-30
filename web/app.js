@@ -28,12 +28,13 @@ const $$ = (selector) => document.querySelectorAll(selector);
     { id: "nav-wave", label: "Волна" },
     { id: "nav-liked", label: "Любимое" },
     { id: "nav-library", label: "Коллекция" },
+    { id: "nav-videos", label: "Видео" },
     { id: "collections-block", label: "Подборки в сайдбаре" },
     { id: "lib-path", label: "Путь к фонотеке" },
     { id: "requests-btn", label: "Запросы" },
     { id: "youtube-btn", label: "Скачать с YouTube" },
     { id: "appearance-btn", label: "Оформление" },
-    { id: "app-settings-btn", label: "Настройки приложения" },
+    { id: "app-settings-btn", label: "Настройки" },
     { id: "offline-btn", label: "Слушать скачанное" },
     { id: "rescan-btn", label: "Обновить фонотеку" },
   ];
@@ -58,6 +59,37 @@ const $$ = (selector) => document.querySelectorAll(selector);
     { id: "col-duration", label: "Время" },
     { id: "col-actions", label: "Действия (скачать/лайк/в подборку)" },
   ];
+  // Подборки по настроению на главной — в виде игральных карт.
+  // Ключи совпадают с recommend.COLLECTIONS на сервере.
+  const MOOD_CARDS = {
+    new: { rank: "N", suit: "♠", icon: "★", hue: 268 },
+    energy: { rank: "A", suit: "♠", icon: "⚡", hue: 20 },
+    calm: { rank: "7", suit: "♣", icon: "∿", hue: 194 },
+    dance: { rank: "Q", suit: "♦", icon: "✦", hue: 316 },
+    sad: { rank: "6", suit: "♥", icon: "☂", hue: 228 },
+    happy: { rank: "J", suit: "♦", icon: "☀", hue: 44 },
+    night: { rank: "10", suit: "♠", icon: "☾", hue: 258 },
+    morning: { rank: "9", suit: "♥", icon: "◐", hue: 18 },
+    focus: { rank: "K", suit: "♣", icon: "◎", hue: 158 },
+    fast: { rank: "J", suit: "♠", icon: "≫", hue: 350 },
+    slow: { rank: "3", suit: "♣", icon: "≈", hue: 184 },
+  };
+
+  function moodLook(key) {
+    if (MOOD_CARDS[key]) return MOOD_CARDS[key];
+    // Для жанров, исполнителей и любых других карточек — стабильные
+    // «ранг» и масть, чтобы колода выглядела цельной.
+    const ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+    const suits = ["♠", "♥", "♦", "♣"];
+    let hash = 0;
+    for (const ch of String(key || "")) hash = (hash * 31 + ch.charCodeAt(0)) % 1000003;
+    return {
+      rank: ranks[hash % ranks.length],
+      suit: suits[Math.floor(hash / ranks.length) % suits.length],
+      icon: "♪",
+      hue: hash % 360,
+    };
+  }
 
   function defaultAppearance() {
     return {
@@ -66,6 +98,9 @@ const $$ = (selector) => document.querySelectorAll(selector);
       accentCustom: false,
       playerCompact: false,
       playerLayout: "default",
+      carMode: false,
+      // Для магнитол/устройств со сломанным автоповоротом: 0, 90, 180, 270.
+      screenRotation: 0,
       sidebarHidden: [],
       sidebarOrder: SIDEBAR_ITEMS.map((item) => item.id),
       playerHidden: [],
@@ -75,6 +110,14 @@ const $$ = (selector) => document.querySelectorAll(selector);
       waveShowNext: true,
       waveNextCount: 15,
       waveFilter: "all",
+      // Кого и какие жанры не играть в волне. Списки хранятся именами,
+      // поэтому переживают пересканирование фонотеки.
+      waveExcludedArtists: [],
+      waveExcludedGenres: [],
+      // По умолчанию ничего не догружается само: так спокойнее для новых
+      // пользователей и понятнее, что именно играет.
+      autoContinue: false,
+      autoDownload: false,
     };
   }
 
@@ -96,6 +139,45 @@ const $$ = (selector) => document.querySelectorAll(selector);
       if (known.indexOf(id) !== -1 && out.indexOf(id) === -1) out.push(id);
     });
     return out;
+  }
+
+  // Список имён без пустых строк и дублей (регистр не важен).
+  function normalizeNames(names) {
+    const out = [];
+    const seen = new Set();
+    (Array.isArray(names) ? names : []).forEach((value) => {
+      const name = String(value || "").trim();
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) return;
+      seen.add(key);
+      out.push(name);
+    });
+    return out;
+  }
+
+  // Детерминированный Fisher-Yates по seed с сервера: рука карт на главной
+  // каждый раз перемешана по-новому, но не прыгает при переходах туда-обратно.
+  function seededShuffle(items, seed) {
+    const list = (items || []).slice();
+    if (seed === undefined || seed === null) return list;
+    let s = Number(seed) >>> 0;
+    const next = () => {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  }
+
+  function collectionUrl(key) {
+    const seed = state.boot && state.boot.collection_seed;
+    return `/api/collection/${encodeURIComponent(key)}${seed ? `?seed=${encodeURIComponent(seed)}` : ""}`;
   }
 
   function normalizeHexColor(value, fallback) {
@@ -143,12 +225,15 @@ const $$ = (selector) => document.querySelectorAll(selector);
       const playerLayout = ["default", "stacked", "wide"].indexOf(data.playerLayout) !== -1 ? data.playerLayout : "default";
       const waveNextCount = Math.max(5, Math.min(50, Number(data.waveNextCount) || 15));
       const waveFilter = ["all", "liked", "unheard", "genre"].indexOf(data.waveFilter) !== -1 ? data.waveFilter : "all";
+      const screenRotation = [0, 90, 180, 270].indexOf(Number(data.screenRotation)) !== -1 ? Number(data.screenRotation) : 0;
       return {
         theme,
         accent,
         accentCustom: !!data.accentCustom,
         playerCompact: !!data.playerCompact,
         playerLayout,
+        carMode: !!data.carMode,
+        screenRotation,
         sidebarHidden: normalizeHidden(data.sidebarHidden, SIDEBAR_ITEMS),
         sidebarOrder: normalizeOrder(data.sidebarOrder, SIDEBAR_ITEMS),
         playerHidden: normalizeHidden(data.playerHidden, PLAYER_ITEMS),
@@ -158,6 +243,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
         waveShowNext: data.waveShowNext !== false,
         waveNextCount,
         waveFilter,
+        waveExcludedArtists: normalizeNames(data.waveExcludedArtists),
+        waveExcludedGenres: normalizeNames(data.waveExcludedGenres),
+        autoContinue: data.autoContinue === true,
+        autoDownload: data.autoDownload === true,
       };
     } catch (error) {
       return defaultAppearance();
@@ -191,6 +280,52 @@ const $$ = (selector) => document.querySelectorAll(selector);
     } catch (error) { /* ignore */ }
   }
 
+  function applyScreenRotation() {
+    const a = state.appearance || defaultAppearance();
+    const deg = [0, 90, 180, 270].indexOf(Number(a.screenRotation)) !== -1 ? Number(a.screenRotation) : 0;
+    const root = document.documentElement;
+    const app = document.querySelector(".app-rotator") || document.querySelector(".app");
+    root.setAttribute("data-screen-rotation", String(deg));
+    root.style.setProperty("--screen-rotation", deg + "deg");
+    if (!app) return;
+    app.style.transform = "";
+    app.style.transformOrigin = "";
+    app.style.width = "";
+    app.style.height = "";
+    app.style.position = "";
+    app.style.left = "";
+    app.style.top = "";
+    root.classList.toggle("screen-rotated", deg !== 0);
+    root.classList.toggle("car-landscape", deg === 90 || deg === 270);
+    if (deg === 0) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const sideways = deg === 90 || deg === 270;
+    app.style.position = "fixed";
+    app.style.left = "0";
+    app.style.top = "0";
+    app.style.transformOrigin = "top left";
+    app.style.width = (sideways ? vh : vw) + "px";
+    app.style.height = (sideways ? vw : vh) + "px";
+    if (deg === 90) {
+      app.style.transform = `translateX(${vw}px) rotate(90deg)`;
+    } else if (deg === 180) {
+      app.style.transform = `translate(${vw}px, ${vh}px) rotate(180deg)`;
+    } else if (deg === 270) {
+      app.style.transform = `translateY(${vh}px) rotate(270deg)`;
+    }
+  }
+
+  function syncCarModeAuto() {
+    const root = document.documentElement;
+    const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+    const vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+    const landscape = vw > vh;
+    // Авто-эвристика для магнитол/планшетов в ландшафте с небольшой высотой.
+    const auto = landscape && vh <= 700;
+    root.classList.toggle("car-auto", auto);
+  }
+
   function applyTheme() {
     const a = state.appearance || defaultAppearance();
     const theme = a.theme || "graphite";
@@ -207,7 +342,17 @@ const $$ = (selector) => document.querySelectorAll(selector);
     root.style.setProperty("--accent-glow-2", "rgba(" + (themeDef.glow || "120,90,255") + "," + (theme === "light" ? "0.10" : "0.22") + ")");
     root.style.setProperty("--accent-bg", rgba(accent, 0.13));
     root.classList.toggle("player-compact", !!a.playerCompact);
+    root.classList.toggle("car-mode", !!a.carMode);
+    syncCarModeAuto();
     updateAccentIcons(accent);
+    applyScreenRotation();
+
+    // Нативный экран настроек Android красится теми же цветами.
+    try {
+      if (androidBridge && typeof androidBridge.setAppearance === "function") {
+        androidBridge.setAppearance(theme, accent);
+      }
+    } catch (error) { /* не Android — моста нет */ }
   }
 
   const state = {
@@ -223,11 +368,27 @@ const $$ = (selector) => document.querySelectorAll(selector);
     waveMode: false,
     waveSeed: null,
     waveExhausted: false,
+    waveFilterData: null,
+    waveFilterAt: 0,
+    waveFilterQuery: "",
+    // Подборка/плейлист продолжается похожими треками после последнего.
+    autoContinue: false,
+    autoSeeds: [],
+    autoExhausted: false,
+    autoNotified: false,
+    autoTitle: "",
     shuffle: false,
     repeat: "off",
     liked: new Set(),
+    disliked: new Set(),
     viewToken: 0,
+    videoCurrent: null,
+    videoFormOpen: false,
+    videoTarget: "device",
+    videoDownloadKind: "video",
+    videoSavedJobs: [],
     playReported: false,
+    playFinished: false,
     scanTimer: null,
     searchTimer: null,
     volume: 0.85,
@@ -239,6 +400,11 @@ const $$ = (selector) => document.querySelectorAll(selector);
     downloadToken: "",
     autoSyncBusy: false,
     knownTracks: new Map(),
+    localTracks: [],
+    localOverlay: [],
+    localTrackMap: new Map(),
+    localSignature: "",
+    localRefreshBusy: false,
     user: null,
     authMode: "login",
     authBusy: false,
@@ -268,6 +434,90 @@ const $$ = (selector) => document.querySelectorAll(selector);
     return many;
   };
 
+  /* Всплывающие подсказки для значков и тегов у треков. */
+  let tipEl = null;
+  let tipAnchor = null;
+
+  function ensureTipEl() {
+    if (tipEl) return tipEl;
+    tipEl = document.getElementById("ui-tooltip");
+    if (!tipEl) {
+      tipEl = document.createElement("div");
+      tipEl.id = "ui-tooltip";
+      tipEl.className = "ui-tooltip";
+      tipEl.setAttribute("role", "tooltip");
+      document.body.appendChild(tipEl);
+    }
+    return tipEl;
+  }
+
+  function placeTip(anchor) {
+    if (!anchor || !anchor.dataset.tip) return;
+    const el = ensureTipEl();
+    const text = anchor.dataset.tip;
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.add("show");
+    const rect = anchor.getBoundingClientRect();
+    const width = el.offsetWidth || 0;
+    const height = el.offsetHeight || 0;
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    let top = rect.top - height - 8;
+    if (top < 8) top = rect.bottom + 8;
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+  }
+
+  function showTip(anchor) {
+    if (!anchor || !anchor.dataset.tip) return;
+    tipAnchor = anchor;
+    placeTip(anchor);
+  }
+
+  function hideTip(anchor) {
+    if (anchor && tipAnchor && anchor !== tipAnchor) return;
+    tipAnchor = null;
+    if (tipEl) tipEl.classList.remove("show");
+  }
+
+  function setTip(el, text) {
+    if (!el) return;
+    if (!text) {
+      delete el.dataset.tip;
+      return;
+    }
+    el.dataset.tip = text;
+    el.setAttribute("aria-label", text);
+    if (el.hasAttribute("title")) el.removeAttribute("title");
+  }
+
+  function bindTooltips() {
+    const find = (event) => event.target && event.target.closest
+      ? event.target.closest("[data-tip]") : null;
+    document.addEventListener("mouseover", (event) => {
+      const target = find(event);
+      if (target && target !== tipAnchor) showTip(target);
+    });
+    document.addEventListener("mouseout", (event) => {
+      const target = find(event);
+      if (!target) return;
+      if (!event.relatedTarget || !target.contains(event.relatedTarget)) hideTip(target);
+    });
+    document.addEventListener("focusin", (event) => {
+      const target = find(event);
+      if (target) showTip(target);
+    });
+    document.addEventListener("focusout", (event) => {
+      const target = find(event);
+      if (target) hideTip(target);
+    });
+    document.addEventListener("scroll", () => {
+      if (tipAnchor) placeTip(tipAnchor);
+    }, true);
+    window.addEventListener("resize", () => hideTip());
+    document.addEventListener("click", () => hideTip());
+  }
+
   /** Длительность пачки треков: «2 ч 15 мин» или «42 мин». */
   const fmtTotalDuration = (seconds) => {
     const total = Math.max(0, Math.round(Number(seconds) || 0));
@@ -284,6 +534,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
       opts.headers = Object.assign(
         { "Content-Type": "application/json" }, opts.headers || {});
     }
+    if ((!opts.method || String(opts.method).toUpperCase() === "GET") && !state.offline) {
+      const direct = localDirectResponse(path);
+      if (direct !== null) return direct;
+    }
     const request = Object.assign({ credentials: "same-origin" }, opts);
     const response = await fetch(path, request);
     if (!response.ok) {
@@ -299,7 +553,303 @@ const $$ = (selector) => document.querySelectorAll(selector);
       }
       throw new Error(message);
     }
-    return response.json();
+    const data = await response.json();
+    if ((!opts.method || String(opts.method).toUpperCase() === "GET") && !state.offline) {
+      return applyLocalOverlay(path, data);
+    }
+    return data;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* локальные треки в онлайн-режиме                                     */
+  /* ------------------------------------------------------------------ */
+
+  function refreshLocalTracks(force = false) {
+    if (!bridgeMethod("getLocalTracks")) return false;
+    const raw = bridgeCall("getLocalTracks");
+    if (raw == null) return false;
+    let list = raw;
+    if (typeof raw === "string") {
+      try { list = JSON.parse(raw); } catch (error) { return false; }
+    }
+    if (!Array.isArray(list)) return false;
+    const tracks = list.filter((t) => t && Number.isFinite(Number(t.id)))
+      .map((t) => Object.assign({}, t, {
+        id: Number(t.id),
+        liked: !!t.liked,
+        disliked: !!t.disliked,
+        offline: true,
+        local: true,
+      }));
+    const signature = JSON.stringify(tracks.map((t) =>
+      [t.id, t.title, t.artist, t.liked, t.disliked, t.added_at, t.play_count, t.completed_plays]));
+    const changed = signature !== state.localSignature;
+    state.localTracks = tracks;
+    state.localOverlay = tracks.filter((t) => t.id < 0);
+    state.localTrackMap = new Map(tracks.map((t) => [t.id, t]));
+    state.localSignature = signature;
+    return changed;
+  }
+
+  function localTrack(id) {
+    return state.localTrackMap.get(Number(id)) || null;
+  }
+
+  function localOnlyTrack(id) {
+    return !state.offline && Number(id) < 0;
+  }
+
+  function localCollectionPayload(key, title, description, tracks) {
+    const ids = tracks.slice(0, 4).map((t) => t.id);
+    const covers = [];
+    tracks.forEach((t) => {
+      if (t.cover_url && covers.indexOf(t.cover_url) === -1 && covers.length < 4) {
+        covers.push(t.cover_url);
+      }
+    });
+    return {
+      key, title, description, count: tracks.length,
+      covers, track_ids: ids,
+    };
+  }
+
+  function localCollection(key) {
+    const all = state.localTracks.slice().sort((a, b) => (Number(b.added_at) || 0) - (Number(a.added_at) || 0));
+    if (key === "offline:all") {
+      const payload = localCollectionPayload(key, "На устройстве",
+        "Скачанные и добавленные на устройство треки", all);
+      payload.track_ids = all.map((t) => t.id);
+      return { collection: payload, tracks: all };
+    }
+    if (key === "offline:liked") {
+      const liked = all.filter((t) => t.liked);
+      const payload = localCollectionPayload(key, "Любимое на устройстве",
+        "Любимые треки, сохранённые на устройство", liked);
+      payload.track_ids = liked.map((t) => t.id);
+      return { collection: payload, tracks: liked };
+    }
+    return null;
+  }
+
+  function localDirectResponse(path) {
+    try {
+      const url = new URL(path, location.href);
+      if (!state.localTracks.length) refreshLocalTracks();
+      const p = decodeURIComponent(url.pathname);
+      if (p.startsWith("/api/tracks/")) {
+        const id = Number(p.slice("/api/tracks/".length));
+        if (Number.isFinite(id) && id < 0) {
+          const track = localTrack(id);
+          if (!track) return null;
+          const similar = state.localOverlay.filter((t) => t.id !== id).slice(0, 12);
+          return { track, similar };
+        }
+      }
+      if (p.startsWith("/api/collection/")) {
+        const key = p.slice("/api/collection/".length);
+        if (key === "offline:all" || key === "offline:liked") {
+          return localCollection(key);
+        }
+      }
+      if (p === "/api/collection" && url.searchParams.get("key") &&
+          String(url.searchParams.get("key")).startsWith("offline:")) {
+        return localCollection(url.searchParams.get("key"));
+      }
+      if (p === "/api/wave" && Number(url.searchParams.get("seed")) < 0) {
+        const seed = Number(url.searchParams.get("seed"));
+        const exclude = new Set(String(url.searchParams.get("exclude") || "")
+          .split(/[,\s]+/).map(Number).filter(Number.isFinite));
+        const tracks = state.localOverlay.filter((t) => !exclude.has(t.id) && t.id !== seed);
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+        return { seed, tracks: tracks.slice(0, limit) };
+      }
+    } catch (error) { /* ignore */ }
+    return null;
+  }
+
+  function mergeArtist(list, name, count, cover) {
+    const clean = String(name || "").trim() || "Неизвестный исполнитель";
+    let item = list.find((a) => String(a.name || "").trim().toLowerCase() === clean.toLowerCase());
+    if (!item) {
+      item = { name: clean, count: 0, cover_url: "" };
+      list.push(item);
+    }
+    item.count = (Number(item.count) || 0) + count;
+    if (!item.cover_url && cover) item.cover_url = cover;
+  }
+
+  function mergeLocalBootstrap(data) {
+    const local = state.localOverlay;
+    const allLocal = state.localTracks;
+    data.collections = Array.isArray(data.collections) ? data.collections : [];
+    data.genres = Array.isArray(data.genres) ? data.genres : [];
+    data.artists = Array.isArray(data.artists) ? data.artists : [];
+    data.recent = Array.isArray(data.recent) ? data.recent : [];
+    data.liked_ids = Array.isArray(data.liked_ids) ? data.liked_ids : [];
+    data.disliked_ids = Array.isArray(data.disliked_ids) ? data.disliked_ids : [];
+    if (allLocal.length && !data.collections.some((c) => c.key === "offline:all")) {
+      data.collections.unshift(localCollectionPayload("offline:all", "На устройстве",
+        "Скачанные и добавленные на устройство треки", allLocal));
+    }
+    if (local.length) {
+      data.tracks_count = (Number(data.tracks_count) || 0) + local.length;
+      data.analyzed_count = (Number(data.analyzed_count) || 0) + local.length;
+      const newCol = data.collections.find((c) => c.key === "new");
+      if (newCol) {
+        newCol.count = (Number(newCol.count) || 0) + local.length;
+        const ids = local.slice().sort((a, b) => (Number(b.added_at) || 0) - (Number(a.added_at) || 0))
+          .map((t) => t.id);
+        newCol.track_ids = ids.concat(newCol.track_ids || []).slice(0, 4);
+      }
+      local.forEach((track) => {
+        const genre = String(track.genre || "").split(/[,;]/)[0].trim();
+        if (genre) {
+          let col = data.genres.find((g) => g.key === `genre:${genre}` ||
+            String(g.title || "").toLowerCase() === genre.toLowerCase());
+          if (!col) {
+            col = localCollectionPayload(`genre:${genre}`, genre,
+              "Скачанные треки этого жанра", [track]);
+            data.genres.push(col);
+          } else {
+            col.count = (Number(col.count) || 0) + 1;
+            if (col.track_ids && col.track_ids.length < 4) col.track_ids.push(track.id);
+          }
+        }
+        mergeArtist(data.artists, track.artist, 1, track.cover_url || "");
+        if (track.liked) data.liked_ids.push(track.id);
+        if (track.disliked) data.disliked_ids.push(track.id);
+      });
+      data.artists.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+      data.artists = data.artists.slice(0, 12);
+      const seen = new Set(data.recent.map((t) => Number(t.id)));
+      const recent = data.recent.concat(local.filter((t) => !seen.has(t.id)));
+      recent.sort((a, b) => (Number(b.added_at) || 0) - (Number(a.added_at) || 0));
+      data.recent = recent.slice(0, 12);
+    }
+    return data;
+  }
+
+  function localMatchesQuery(track, params) {
+    const q = String(params.get("q") || "").trim().toLowerCase();
+    const artist = String(params.get("artist") || "").trim().toLowerCase();
+    const album = String(params.get("album") || "").trim().toLowerCase();
+    const likedOnly = params.get("liked") === "1";
+    if (likedOnly && !track.liked) return false;
+    if (artist && String(track.artist || "").trim().toLowerCase() !== artist) return false;
+    if (album && String(track.album || "").trim().toLowerCase() !== album) return false;
+    if (q) {
+      const hay = [track.title, track.artist, track.album, track.genre].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }
+
+  function mergeLocalTracks(data, params) {
+    const existing = new Set((data.tracks || []).map((t) => Number(t.id)));
+    const added = state.localOverlay.filter((t) => !existing.has(t.id) && localMatchesQuery(t, params));
+    data.tracks = (data.tracks || []).concat(added);
+    data.count = (Number(data.count) || 0) + added.length;
+    return data;
+  }
+
+  function mergeLocalCollection(data, key) {
+    const local = state.localOverlay;
+    if (key === "new") {
+      const seen = new Set((data.tracks || []).map((t) => Number(t.id)));
+      const tracks = (data.tracks || []).concat(local.filter((t) => !seen.has(t.id)));
+      tracks.sort((a, b) => (Number(b.added_at) || 0) - (Number(a.added_at) || 0));
+      data.tracks = tracks.slice(0, 20);
+      data.collection = data.collection || {};
+      data.collection.count = data.tracks.length;
+      data.collection.track_ids = data.tracks.map((t) => t.id);
+    } else if (key.startsWith("genre:")) {
+      const genre = key.slice("genre:".length).toLowerCase();
+      const existing = new Set((data.tracks || []).map((t) => Number(t.id)));
+      const added = local.filter((t) => !existing.has(t.id) &&
+        String(t.genre || "").split(/[,;]/).some((g) => g.trim().toLowerCase() === genre));
+      if (added.length) {
+        data.tracks = (data.tracks || []).concat(added);
+        data.collection = data.collection || {};
+        data.collection.count = data.tracks.length;
+        data.collection.track_ids = data.tracks.map((t) => t.id);
+      }
+    }
+    return data;
+  }
+
+  function mergeLocalWave(data, params) {
+    const limit = Math.min(50, Math.max(1, Number(params.get("limit")) || 20));
+    const exclude = new Set(String(params.get("exclude") || "")
+      .split(/[,\s]+/).map(Number).filter(Number.isFinite));
+    const seed = Number(params.get("seed") || 0);
+    let blockedArtists = [], blockedGenres = [];
+    try { blockedArtists = JSON.parse(params.get("not_artists") || "[]"); } catch (e) { blockedArtists = []; }
+    try { blockedGenres = JSON.parse(params.get("not_genres") || "[]"); } catch (e) { blockedGenres = []; }
+    const artistSet = new Set((Array.isArray(blockedArtists) ? blockedArtists : [])
+      .map((x) => String(x).trim().toLowerCase()));
+    const genreSet = new Set((Array.isArray(blockedGenres) ? blockedGenres : [])
+      .map((x) => String(x).trim().toLowerCase()));
+    const allowed = (t) => {
+      if (exclude.has(t.id) || (seed && t.id === seed)) return false;
+      if (artistSet.has(String(t.artist || "").trim().toLowerCase())) return false;
+      const genres = String(t.genre || "").split(/[,;/]/).map((g) => g.trim().toLowerCase());
+      return !genres.some((g) => g && genreSet.has(g));
+    };
+    const local = state.localOverlay.filter(allowed);
+    if (!local.length) return data;
+    const existing = new Set((data.tracks || []).map((t) => Number(t.id)));
+    const extra = local.filter((t) => !existing.has(t.id));
+    if (!extra.length) return data;
+    const server = data.tracks || [];
+    data.tracks = server.slice(0, Math.max(0, limit - extra.length)).concat(extra.slice(0, limit));
+    return data;
+  }
+
+  function mergeLocalFilters(data) {
+    const artists = Array.isArray(data.artists) ? data.artists : [];
+    const genres = Array.isArray(data.genres) ? data.genres : [];
+    const addCount = (list, name, count) => {
+      const key = String(name || "").trim();
+      if (!key) return;
+      const item = list.find((x) => String(x.name || "").trim().toLowerCase() === key.toLowerCase());
+      if (item) item.count = (Number(item.count) || 0) + count;
+      else list.push({ name: key, count });
+    };
+    state.localOverlay.forEach((track) => {
+      addCount(artists, track.artist, 1);
+      const seen = new Set();
+      String(track.genre || "").split(/[,;/]/).forEach((g) => {
+        const name = g.trim();
+        const key = name.toLowerCase();
+        if (!name || seen.has(key)) return;
+        seen.add(key);
+        addCount(genres, name, 1);
+      });
+    });
+    data.artists = artists;
+    data.genres = genres;
+    return data;
+  }
+
+  function applyLocalOverlay(path, data) {
+    if (!data || typeof data !== "object" || state.offline) return data;
+    if (!state.localTracks.length) refreshLocalTracks();
+    if (!state.localTracks.length) return data;
+    try {
+      const url = new URL(path, location.href);
+      const p = decodeURIComponent(url.pathname);
+      if (p === "/api/bootstrap") return mergeLocalBootstrap(data);
+      if (p === "/api/tracks") return mergeLocalTracks(data, url.searchParams);
+      if (p === "/api/wave") return mergeLocalWave(data, url.searchParams);
+      if (p === "/api/wave/filters") return mergeLocalFilters(data);
+      if (p.startsWith("/api/collection/")) {
+        return mergeLocalCollection(data, p.slice("/api/collection/".length));
+      }
+      if (p === "/api/collection") {
+        return mergeLocalCollection(data, String(url.searchParams.get("key") || ""));
+      }
+    } catch (error) { /* ignore */ }
+    return data;
   }
 
   /* ------------------------------------------------------------------ */
@@ -437,7 +987,9 @@ const $$ = (selector) => document.querySelectorAll(selector);
     play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
     pause: '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>',
     heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-9.6A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 7.5 3.4C19.5 15.4 12 20 12 20z"/></svg>',
+    thumbDown: '<svg viewBox="0 0 24 24"><path d="M10 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h9l4 5v3h-4l-1 5a2 2 0 0 1-3 1z"/><path d="M14 6V3"/></svg>',
     wave: '<svg viewBox="0 0 24 24"><path d="M3 12c1.5 0 1.5-5 3-5s1.5 10 3 10 1.5-13 3-13 1.5 16 3 16 1.5-10 3-10 1.5 5 3 5"/></svg>',
+    filter: '<svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
     shuffle: '<svg viewBox="0 0 24 24"><path d="M4 7h3l3.5 5M4 17h3l10-10h3M14 17h6M17 4l3 3-3 3M17 14l3 3-3 3"/></svg>',
     download: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></svg>',
@@ -468,6 +1020,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
   }
 
   const liked = (id) => state.liked.has(id);
+  const disliked = (id) => state.disliked.has(id);
 
   /* ------------------------------------------------------------------ */
   /* скачивание для офлайна (Android и десктоп-клиент)                  */
@@ -563,6 +1116,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
    * скачивается не больше AUTO_BATCH штук, чтобы не забить память разом.
    */
   async function autoSyncNewTracks() {
+    if (!state.appearance || !state.appearance.autoDownload) return;
     if (state.autoSyncBusy || state.offline || !state.boot) return;
     if (!bridgeMethod("downloadTrack")) return;
     state.autoSyncBusy = true;
@@ -611,22 +1165,24 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
   function downloadButton(track, extra = "") {
     if (!bridgeMethod("downloadTrack")) return "";
+    if (track && track.local && Number(track.id) < 0) return "";
     const entry = downloadEntry(track.id) || {};
     const status = entry.status || "none";
     const progress = Number(entry.progress);
-    let title = `Скачать ${downloadTarget()}`;
-    if (status === "done") title = downloadDoneTitle();
-    else if (status === "downloading") title = Number.isFinite(progress) && progress >= 0
+    let tip = `Скачать ${downloadTarget()}`;
+    if (status === "done") tip = downloadDoneTitle();
+    else if (status === "downloading") tip = Number.isFinite(progress) && progress >= 0
       ? `Скачивается: ${Math.round(progress)}%` : "Скачивается…";
-    else if (status === "queued") title = "В очереди на скачивание";
-    else if (status === "error") title = "Ошибка скачивания · нажмите, чтобы повторить";
+    else if (status === "queued") tip = "В очереди на скачивание";
+    else if (status === "error") tip = "Ошибка скачивания · нажмите, чтобы повторить";
     return `<button class="icon-btn download-btn ${extra}${status !== "none" ? ` ${status}` : ""}"
-      data-action="download" data-id="${track.id}" title="${esc(title)}">${status === "done" ? ICON.check : ICON.download}</button>`;
+      data-action="download" data-id="${track.id}" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${status === "done" ? ICON.check : ICON.download}</button>`;
   }
 
   function queueButton(track, extra = "") {
     if (!track || !track.id) return "";
-    return `<button class="icon-btn queue-btn ${extra}" data-action="queue-add" data-id="${track.id}" title="Добавить в очередь">` +
+    const tip = "Добавить в очередь воспроизведения";
+    return `<button class="icon-btn queue-btn ${extra}" data-action="queue-add" data-id="${track.id}" data-tip="${esc(tip)}" aria-label="${esc(tip)}">` +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h10M4 12h10M4 17h6M16 13v8M12 17h8"/></svg>' +
       `</button>`;
   }
@@ -637,9 +1193,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
   function removeDownloadButton(track, extra = "") {
     if (!bridgeMethod("removeDownload")) return "";
     const done = downloadStatus(track.id) === "done";
+    const tip = "Убрать трек из скачанных на устройстве";
     return `<button class="icon-btn remove-download ${extra}${done ? "" : " hidden"}"
       data-action="remove-download" data-id="${track.id}"
-      title="Удалить из скачанных">${ICON.trash}</button>`;
+      data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICON.trash}</button>`;
   }
 
   /**
@@ -650,18 +1207,25 @@ const $$ = (selector) => document.querySelectorAll(selector);
   function addToServerButton(track, extra = "") {
     if (!bridgeMethod("requestAddToServer")) return "";
     const done = downloadStatus(track.id) === "done";
+    const tip = "Отправить на главный сервер — появится в общей фонотеке после подтверждения админа";
     return `<button class="icon-btn add-server ${extra}${done ? "" : " hidden"}"
       data-action="request-add-server" data-id="${track.id}"
-      title="Отправить на главный сервер">${ICON.upload}</button>`;
+      data-tip="${esc(tip)}" aria-label="${esc(tip)}">${ICON.upload}</button>`;
   }
 
   function removeDownload(id) {
     if (!bridgeMethod("removeDownload")) return false;
     androidBridge.removeDownload(id);
     delete state.downloads[String(id)];
+    refreshLocalTracks();
     applyDownloadButtons();
     toast("Удалено из скачанного");
     if (state.offline) renderView();
+    else if (Number(id) < 0) {
+      ensureBoot(true).then(() => renderView()).catch(() => { });
+    } else if (state.view === "collection" && state.params.key === "offline:all") {
+      renderView();
+    }
     return true;
   }
 
@@ -681,17 +1245,17 @@ const $$ = (selector) => document.querySelectorAll(selector);
       btn.classList.toggle("error", status === "error");
       if (status === "done") {
         btn.innerHTML = ICON.check;
-        btn.title = downloadDoneTitle();
+        setTip(btn, downloadDoneTitle());
       } else if (status === "error") {
         btn.innerHTML = ICON.retry;
-        btn.title = `Ошибка: ${entry.error || "не удалось скачать"} · нажмите, чтобы повторить`;
+        setTip(btn, `Ошибка: ${entry.error || "не удалось скачать"} · нажмите, чтобы повторить`);
       } else if (status === "queued" || status === "downloading") {
         btn.innerHTML = '<span class="dl-spinner"></span>';
-        btn.title = Number.isFinite(progress) && progress >= 0
-          ? `Скачивается: ${Math.round(progress)}%` : "Скачивается…";
+        setTip(btn, Number.isFinite(progress) && progress >= 0
+          ? `Скачивается: ${Math.round(progress)}%` : "Скачивается…");
       } else {
         btn.innerHTML = ICON.download;
-        btn.title = `Скачать ${downloadTarget()}`;
+        setTip(btn, `Скачать ${downloadTarget()}`);
       }
     });
   }
@@ -778,6 +1342,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
     const active = data.tracks || {};
     Object.keys(active).forEach((id) => { merged[id] = active[id]; });
     state.downloads = merged;
+    refreshLocalTracks();
     detectDownloadErrors();
     applyDownloadButtons();
     clearTimeout(state.downloadTimer);
@@ -885,9 +1450,22 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
   function likeButton(track, extra = "") {
     const active = liked(track.id);
+    const tip = active
+      ? "Убрать из любимого"
+      : "Нравится — добавить в «Любимое» и чаще играть в «Волне»";
     return `<button class="icon-btn like-btn ${active ? "liked" : ""} ${extra}"
-      data-action="like" data-id="${track.id}" title="${active ? "Убрать из любимого" : "Нравится"}">
+      data-action="like" data-id="${track.id}" data-tip="${esc(tip)}" aria-label="${esc(tip)}">
       ${ICON.heart}</button>`;
+  }
+
+  function dislikeButton(track, extra = "") {
+    const active = disliked(track.id);
+    const tip = active
+      ? "Убрать оценку «не нравится»"
+      : "Не нравится — реже играть в «Волне» (первые 3 прослушивания влияют мягко)";
+    return `<button class="icon-btn dislike-btn ${active ? "disliked" : ""} ${extra}"
+      data-action="dislike" data-id="${track.id}" data-tip="${esc(tip)}" aria-label="${esc(tip)}">
+      ${ICON.thumbDown}</button>`;
   }
 
   function eqOrNum(track, index, isCurrent) {
@@ -910,9 +1488,21 @@ const $$ = (selector) => document.querySelectorAll(selector);
     const cfg = trackColsConfig();
     const grid = trackGridTemplate();
     const tags = [];
-    if (track.bpm) tags.push(`${Math.round(track.bpm)} BPM`);
-    if (track.key) tags.push(track.key);
-    if (!tags.length && track.genre) tags.push(track.genre.split(",")[0]);
+    if (track.bpm) {
+      const bpm = Math.round(track.bpm);
+      tags.push({ label: `${bpm} BPM`, tip: `Темп: ${bpm} ударов в минуту` });
+    }
+    if (track.key) {
+      const minor = String(track.key).endsWith("m");
+      tags.push({
+        label: track.key,
+        tip: `Тональность: ${track.key} (${minor ? "минор" : "мажор"})`,
+      });
+    }
+    if (!tags.length && track.genre) {
+      const genre = String(track.genre).split(",")[0];
+      tags.push({ label: genre, tip: `Жанр: ${genre}` });
+    }
 
     const cells = {
       "col-index": `<div class="track-num col-index">${eqOrNum(track, index, isCurrent)}</div>`,
@@ -922,9 +1512,9 @@ const $$ = (selector) => document.querySelectorAll(selector);
           <div class="track-artist">${track.artist ? `<span data-action="artist" data-name="${esc(track.artist)}">${esc(track.artist)}</span>` : "Неизвестный исполнитель"}</div>
         </div>`,
       "col-album": `<div class="track-album col-album">${esc(track.album || "")}</div>`,
-      "col-tags": `<div class="track-tags col-tags">${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>`,
+      "col-tags": `<div class="track-tags col-tags">${tags.map((t) => `<span class="tag" data-tip="${esc(t.tip)}" aria-label="${esc(t.tip)}">${esc(t.label)}</span>`).join("")}</div>`,
       "col-duration": `<div class="track-dur col-duration">${fmtTime(track.duration)}</div>`,
-      "col-actions": `<div class="track-actions col-actions">${queueButton(track)}${downloadButton(track)}${removeDownloadButton(track)}${addToServerButton(track)}${likeButton(track)}</div>`,
+      "col-actions": `<div class="track-actions col-actions">${queueButton(track)}${downloadButton(track)}${removeDownloadButton(track)}${addToServerButton(track)}${dislikeButton(track)}${likeButton(track)}</div>`,
     };
     const visible = cfg.order.filter((id) => !cfg.hidden.has(id));
     const row = visible.map((id) => cells[id] || "").join("");
@@ -987,6 +1577,32 @@ const $$ = (selector) => document.querySelectorAll(selector);
       </div>`;
   }
 
+  function moodCard(collection, index, total) {
+    const look = moodLook(collection.key);
+    // Веер: крайние карты наклонены сильнее и чуть опущены.
+    const spread = Math.min(3.4, 28 / Math.max(total - 1, 1));
+    const angle = (index - (total - 1) / 2) * spread;
+    const dip = Math.round(Math.abs(angle) * 0.62);
+    const red = look.suit === "♥" || look.suit === "♦";
+    const count = Number(collection.count) || (collection.track_ids || []).length || 0;
+    return `
+      <div class="hand-card mood-card" role="button" tabindex="0"
+        data-action="collection" data-key="${esc(collection.key)}" data-hand-card
+        aria-label="${esc(collection.title)}${collection.description ? " — " + esc(collection.description) : ""}"
+        style="--i:${index};--h:${look.hue};--ang:${angle.toFixed(2)}deg;--dy:${dip}px;--suit:'${look.suit}';--ink:${red ? "#c22d48" : "#2a2634"}">
+        <span class="hc-corner tl" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <span class="hc-corner br" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <div class="hc-body">
+          <span class="hc-icon" aria-hidden="true">${look.icon}</span>
+          <span class="hc-title">${esc(collection.title)}</span>
+          <span class="hc-sub">${esc(collection.description || "")}</span>
+        </div>
+        <span class="hc-count">${count} ${plural(count, "трек", "трека", "треков")}</span>
+        <button class="hc-play" type="button" data-action="play-collection" data-key="${esc(collection.key)}"
+          title="Слушать" aria-label="Слушать ${esc(collection.title)}">${ICON.play}</button>
+      </div>`;
+  }
+
   function trackCard(track) {
     rememberTrack(track);
     return `
@@ -1009,6 +1625,50 @@ const $$ = (selector) => document.querySelectorAll(selector);
         <div class="avatar"${coverStyle(artist.cover_url)}>${artist.cover_url ? "" : esc((artist.name || "?").slice(0, 1))}</div>
         <div class="name">${esc(artist.name)}</div>
         <div class="count">${artist.count} ${plural(artist.count, "трек", "трека", "треков")}</div>
+      </div>`;
+  }
+
+  // Жанр в виде игральной карты — как подборки по настроению, но без веера.
+  function genreDeckCard(collection) {
+    const look = moodLook(collection.key || `genre:${collection.title}`);
+    const red = look.suit === "♥" || look.suit === "♦";
+    const count = Number(collection.count) || (collection.track_ids || []).length || 0;
+    return `
+      <div class="hand-card deck-card" role="button" tabindex="0"
+        data-action="collection" data-key="${esc(collection.key)}"
+        aria-label="${collection.key === "new" ? "Подборка" : "Жанр"} ${esc(collection.title)}"
+        style="--h:${look.hue};--suit:'${look.suit}';--ink:${red ? "#c22d48" : "#2a2634"}">
+        <span class="hc-corner tl" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <span class="hc-corner br" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <div class="hc-body">
+          <span class="hc-icon" aria-hidden="true">${look.icon}</span>
+          <span class="hc-title">${esc(collection.title)}</span>
+          <span class="hc-sub">${esc(collection.description || "")}</span>
+        </div>
+        <span class="hc-count">${count} ${plural(count, "трек", "трека", "треков")}</span>
+        <button class="hc-play" type="button" data-action="play-collection" data-key="${esc(collection.key)}"
+          title="Слушать" aria-label="Слушать ${esc(collection.title)}">${ICON.play}</button>
+      </div>`;
+  }
+
+  // Исполнитель в виде карты: круглый «портрет» и имя.
+  function artistDeckCard(artist) {
+    const look = moodLook(`artist:${artist.name}`);
+    const red = look.suit === "♥" || look.suit === "♦";
+    const count = Number(artist.count) || 0;
+    const initial = esc((artist.name || "?").slice(0, 1).toUpperCase());
+    return `
+      <div class="hand-card deck-card artist-deck" role="button" tabindex="0"
+        data-action="artist" data-name="${esc(artist.name)}"
+        aria-label="Исполнитель ${esc(artist.name)}"
+        style="--h:${look.hue};--suit:'${look.suit}';--ink:${red ? "#c22d48" : "#2a2634"}">
+        <span class="hc-corner tl" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <span class="hc-corner br" aria-hidden="true"><b class="hc-rank">${esc(look.rank)}</b><i class="hc-suit">${look.suit}</i></span>
+        <div class="hc-body">
+          <div class="deck-avatar"${artist.cover_url ? coverStyle(artist.cover_url) : ""}>${artist.cover_url ? "" : initial}</div>
+          <span class="hc-title">${esc(artist.name)}</span>
+          <span class="hc-sub">${count} ${plural(count, "трек", "трека", "треков")}</span>
+        </div>
       </div>`;
   }
 
@@ -1082,6 +1742,28 @@ const $$ = (selector) => document.querySelectorAll(selector);
     } catch (error) { /* ignore */ }
 
     try {
+      if (bridgeMethod("getDislikedDirty")) {
+        const dirtyRaw = bridgeCall("getDislikedDirty");
+        const dirty = JSON.parse(dirtyRaw || "[]");
+        if (Array.isArray(dirty) && dirty.length) {
+          const sent = [];
+          for (let i = 0; i < dirty.length; i += 1) {
+            const item = dirty[i] || {};
+            const id = Number(item.id);
+            if (!id) continue;
+            try {
+              await api("/api/dislike", { method: "POST", body: { id, disliked: !!item.disliked } });
+              sent.push(id);
+            } catch (error) { /* попробуем в следующий раз */ }
+          }
+          if (sent.length && bridgeMethod("clearDislikedDirty")) {
+            androidBridge.clearDislikedDirty(JSON.stringify(sent));
+          }
+        }
+      }
+    } catch (error) { /* ignore */ }
+
+    try {
       const likedData = await api("/api/tracks?liked=1");
       let ids = (likedData.tracks || []).map((t) => Number(t.id)).filter(Boolean);
 
@@ -1117,10 +1799,15 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
   async function ensureBoot(force = false) {
     if (!state.boot || force) {
+      refreshLocalTracks();
       state.boot = await api("/api/bootstrap");
       state.offline = !!state.boot.offline;
       state.user = state.boot.user || null;
       state.liked = new Set(state.boot.liked_ids || []);
+      state.disliked = new Set(state.boot.disliked_ids || []);
+      if (!state.offline && bridgeMethod("applyServerDislikedIds")) {
+        try { androidBridge.applyServerDislikedIds(JSON.stringify(state.boot.disliked_ids || [])); } catch (e) { /* ignore */ }
+      }
       $("#lib-path").textContent = state.boot.library;
       renderUser();
       const offlineBadge = $("#offline-badge");
@@ -1168,7 +1855,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
   function updateHash(view, params) {
     let hash = "";
-    if (view === "wave" || view === "liked" || view === "library") hash = `#${view}`;
+    if (view === "wave" || view === "liked" || view === "library" || view === "videos") hash = `#${view}`;
     else if (view === "collection" && params.key) hash = `#collection/${encodeURIComponent(params.key)}`;
     else if (view === "artist" && params.name) hash = `#artist/${encodeURIComponent(params.name)}`;
     const url = hash || (location.pathname + location.search);
@@ -1178,7 +1865,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
   function readHash() {
     const hash = decodeURIComponent(location.hash.replace(/^#/, ""));
     if (!hash) return null;
-    if (hash === "wave" || hash === "liked" || hash === "library") {
+    if (hash === "wave" || hash === "liked" || hash === "library" || hash === "videos") {
       return { view: hash, params: {} };
     }
     if (hash.startsWith("collection/")) {
@@ -1256,14 +1943,26 @@ const $$ = (selector) => document.querySelectorAll(selector);
           ${heroArt}
         </section>`;
 
-      const collections = boot.collections.length
+      const allCollections = boot.collections || [];
+      const newCollection = allCollections.find((c) => c.key === "new");
+      const handCollections = seededShuffle(
+        allCollections.filter((c) => c.key !== "new"), boot.collection_seed);
+      const fresh = newCollection
+        ? section("Новое",
+          `<div class="grid deck-grid">${genreDeckCard(newCollection)}</div>`,
+          `<button class="more" data-action="collection" data-key="new">Открыть подборку →</button>`)
+        : "";
+      const collections = handCollections.length
         ? section("Подборки по настроению",
-          `<div class="grid">${boot.collections.map((c) => collectionCard(c)).join("")}</div>`)
+          `<div class="mood-hand-wrap"><div class="mood-hand">
+            ${handCollections.map((c, i) => moodCard(c, i, handCollections.length)).join("")}
+          </div></div>`,
+          `<span class="mood-hint">${handCollections.length} ${plural(handCollections.length, "карта", "карты", "карт")} в руке</span>`)
         : "";
 
       const genres = (boot.genres || []).length
         ? section("Жанры",
-          `<div class="grid">${boot.genres.map((c) => collectionCard(c)).join("")}</div>`)
+          `<div class="grid deck-grid">${boot.genres.map(genreDeckCard).join("")}</div>`)
         : "";
 
       const recent = (boot.recent || []).length
@@ -1274,7 +1973,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
 
       const artists = (boot.artists || []).length
         ? section("Исполнители",
-          `<div class="row-scroll">${boot.artists.map(artistCard).join("")}</div>`)
+          `<div class="row-scroll">${boot.artists.map(artistDeckCard).join("")}</div>`)
         : "";
 
       const continuation = (boot.continuation || []).length
@@ -1286,14 +1985,14 @@ const $$ = (selector) => document.querySelectorAll(selector);
         · проанализировано ${boot.analyzed_count} · любимых ${boot.liked_ids.length}
         ${boot.liked_count ? ` (${fmtTotalDuration(boot.liked_seconds || 0)})` : ""}</p>`;
 
-      return hero + stats + collections + genres + recent + artists + continuation;
+      return hero + stats + fresh + collections + genres + recent + artists + continuation;
     },
 
     async collection() {
       const key = state.params.key;
-      const data = await api(`/api/collection/${encodeURIComponent(key)}`);
+      const data = await api(collectionUrl(key));
       const c = data.collection;
-      const kind = key.startsWith("genre:") ? "Жанр" : key.startsWith("offline:") ? "Офлайн" : "Подборка";
+      const kind = key === "new" ? "Новое" : key.startsWith("genre:") ? "Жанр" : key.startsWith("offline:") ? "Офлайн" : "Подборка";
       return `
         <div class="coll-head">
           <div class="coll-art">${collage(c.covers)}</div>
@@ -1307,7 +2006,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
               ${bridgeMethod("downloadTrack") && !state.offline
           ? `<button class="btn ghost" data-action="download-context">${ICON.download} Скачать всё</button>` : ""}
             </div>
-            <div class="coll-meta">${c.tracks_count || c.track_ids.length} ${plural(c.track_ids.length, "трек", "трека", "треков")}</div>
+            <div class="coll-meta">${c.tracks_count || c.track_ids.length} ${plural(c.track_ids.length, "трек", "трека", "треков")}${state.appearance.autoContinue ? " · после окончания продолжим похожими" : ""}</div>
+            ${key === "new" ? `<p class="new-review-note">Послушайте новые треки и отметьте: сердечко — нравится, перечёркнутый палец — не нравится. Первые 3 прослушивания влияют на рекомендации мягко, чтобы случайная оценка не испортила подбор.</p>` : ""}
           </div>
         </div>
         ${trackList(data.tracks)}`;
@@ -1350,6 +2050,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
     async artist() {
       const name = state.params.name || "";
       const data = await api(`/api/tracks?artist=${encodeURIComponent(name)}`);
+      const excluded = waveExcluded().artists.some(
+        (item) => item.toLowerCase() === name.trim().toLowerCase());
       return `
         <div class="coll-head">
           <div class="coll-art">${collage([(data.tracks.find((t) => t.cover_url) || {}).cover_url])}</div>
@@ -1360,6 +2062,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
             <div class="hero-actions">
               <button class="btn primary" data-action="play-context">${ICON.play} Слушать</button>
               <button class="btn ghost" data-action="shuffle-context">${ICON.shuffle} Перемешать</button>
+              <button class="btn ghost" data-action="${excluded ? "unexclude-wave-artist" : "exclude-wave-artist"}"
+                data-name="${esc(name)}" title="${excluded ? "Вернуть исполнителя в волну" : "Не играть этого исполнителя в волне"}">
+                ${excluded ? "Вернуть в волну" : "Не играть в волне"}
+              </button>
               ${bridgeMethod("downloadTrack") && !state.offline
           ? `<button class="btn ghost" data-action="download-context">${ICON.download} Скачать всё</button>` : ""}
             </div>
@@ -1378,6 +2084,93 @@ const $$ = (selector) => document.querySelectorAll(selector);
         <div class="page-head"><h1>Поиск</h1>
           <p>${data.tracks.length} ${plural(data.tracks.length, "результат", "результата", "результатов")} по запросу «${esc(q)}»</p></div>
         ${trackList(data.tracks)}`;
+    },
+
+    async videos() {
+      const data = await api("/api/videos");
+      const videos = data.videos || [];
+      const admin = !!(state.user && state.user.is_admin);
+      const player = state.videoCurrent
+        ? `<section class="video-player-wrap">
+             <video id="video-player" controls playsinline preload="metadata"
+               src="/api/video/${Number(state.videoCurrent)}"></video>
+           </section>`
+        : "";
+      const cards = videos.map((v) => `
+        <div class="video-card" data-video-id="${Number(v.id)}">
+          <button class="video-card-play" data-action="watch-video" data-id="${Number(v.id)}"
+            title="Смотреть">▶</button>
+          <div class="video-card-body">
+            <div class="video-card-title">${esc(v.title || "Видео")}</div>
+            <div class="video-card-meta">${esc(v.channel || "YouTube")} · ${fmtTime(v.duration)}</div>
+          </div>
+          <div class="video-card-actions">
+            ${state.offline ? "" : `<button class="icon-btn" data-action="save-video" data-id="${Number(v.id)}"
+              title="Скачать на устройство">${ICON.download}</button>`}
+            ${admin ? `<button class="icon-btn" data-action="delete-video" data-id="${Number(v.id)}"
+              title="Удалить с сервера">${ICON.trash}</button>` : ""}
+          </div>
+        </div>`).join("");
+      const form = state.videoFormOpen && !state.offline ? `
+        <form class="video-download-form" id="video-download-form">
+          <div class="yt-warning">
+            <b>Ответственность пользователя</b>
+            <p>Скачивайте только видео, на которые у вас есть право, либо свободно
+              распространяемые материалы. Соблюдайте правила YouTube и законы
+              своей страны. Подборки не поддерживаются — только одно видео.</p>
+          </div>
+          <label class="auth-field">
+            <span>Ссылка на видео YouTube</span>
+            <input id="video-url" type="url" inputmode="url" spellcheck="false"
+              placeholder="https://www.youtube.com/watch?v=…" required>
+          </label>
+          <div class="video-targets">
+            <button type="button" class="yt-target${state.videoTarget !== "library" ? " active" : ""}" data-video-target="device">На моё устройство</button>
+            ${admin ? `<button type="button" class="yt-target${state.videoTarget === "library" ? " active" : ""}" data-video-target="library">В общую библиотеку</button>` : ""}
+          </div>
+          <div class="video-targets video-kind-targets">
+            <button type="button" class="yt-target${state.videoDownloadKind === "video" ? " active" : ""}" data-video-kind="video">Видео (MP4)</button>
+            <button type="button" class="yt-target${state.videoDownloadKind === "audio" ? " active" : ""}" data-video-kind="audio">Только аудио (MP3)</button>
+          </div>
+          <p class="yt-target-note" id="video-target-note">${state.videoDownloadKind === "audio"
+            ? "Скачаем только звук. На устройство — файл MP3, в общую библиотеку — трек в фонотеке."
+            : "Скачаем видеофайл MP4. На устройство — в офлайн-видео, в общую библиотеку — в раздел «Видео»."}</p>
+          <label class="yt-confirm">
+            <input id="video-confirm" type="checkbox" required>
+            <span>Подтверждаю, что скачивание не нарушает авторские права и правила YouTube.</span>
+          </label>
+          <div class="yt-status hidden" id="video-status">
+            <div class="yt-progress"><i id="video-progress-bar"></i></div>
+            <div class="yt-status-text" id="video-status-text"></div>
+          </div>
+          <div class="yt-error hidden" id="video-error"></div>
+          <div class="yt-actions">
+            <button type="button" class="btn ghost" data-action="video-form-close">Закрыть</button>
+            <button type="submit" class="btn primary" id="video-submit">${state.videoDownloadKind === "audio" ? "Скачать аудио" : "Скачать видео"}</button>
+          </div>
+        </form>` : "";
+      return `
+        <div class="page-head">
+          <h1>Видео</h1>
+          <p>${videos.length} ${plural(videos.length, "видео", "видео", "видео")} ${state.offline ? "на устройстве" : "на сервере"} · смотреть можно онлайн и без интернета</p>
+        </div>
+        ${state.offline
+          ? `<div class="yt-warning" style="margin-bottom:18px">
+               <b>Офлайн-режим</b>
+               <p>Здесь собраны видео, сохранённые на этом устройстве.
+                  Чтобы скачать новое с YouTube, вернитесь онлайн — кнопка
+                  «Скачать видео с YouTube» появится после подключения.</p>
+             </div>`
+          : `<div class="hero-actions" style="margin-bottom:18px">
+               <button class="btn primary" data-action="video-form-open">${ICON.download} Скачать видео с YouTube</button>
+             </div>`}
+        ${form}
+        ${player}
+        ${videos.length
+          ? `<div class="video-grid">${cards}</div>`
+          : `<div class="empty"><h2>Пока нет видео</h2>
+               <p>Нажмите «Скачать видео с YouTube», вставьте ссылку на одно видео
+                  и дождитесь завершения.</p></div>`}`;
     },
 
     async wave() {
@@ -1399,6 +2192,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
       let upNext = state.waveMode
         ? state.queue.slice(state.queueIndex + 1, state.queueIndex + 1 + waveCount)
         : [];
+      upNext = upNext.filter(trackAllowedInWave);
       if (upNext.length && a.waveFilter && a.waveFilter !== "all") {
         if (a.waveFilter === "liked") upNext = upNext.filter((t) => liked(t.id));
         else if (a.waveFilter === "unheard") upNext = upNext.slice().sort((x, y) => (Number(x.play_count || 0) - Number(y.play_count || 0)));
@@ -1422,6 +2216,19 @@ const $$ = (selector) => document.querySelectorAll(selector);
         ? section("Начать с любимого", `<div class="row-scroll">${recentSeed.map(trackCard).join("")}</div>`)
         : "";
 
+      const filterCount = waveFilterCount();
+      const filterBar = `<div class="wave-filter-bar">
+        <button type="button" class="btn ghost wave-filter-open" data-action="open-wave-filter">
+          ${ICON.filter} Фильтр волны${filterCount ? ` · ${filterCount}` : ""}
+        </button>
+        ${playingNow && current.artist && trackAllowedInWave(current) ? `
+          <button type="button" class="btn ghost" data-action="exclude-wave-artist"
+            data-name="${esc(current.artist)}" title="Больше не играть этого исполнителя в волне">
+            Не играть «${esc(current.artist)}»
+          </button>` : ""}
+        ${waveFilterChips()}
+      </div>`;
+
       return `
         <section class="wave-hero">
           ${art}
@@ -1433,6 +2240,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
             <div class="wave-actions">${buttons}</div>
             <div class="wave-note">Волна смешивает три сигнала: ваши лайки, недавнюю историю и аудиопризнаки
               (темп, энергия, тональность, тембр). Поставьте лайк или пропустите трек — следующие подстроятся.</div>
+            ${filterBar}
           </div>
         </section>
         ${list}
@@ -1504,20 +2312,62 @@ const $$ = (selector) => document.querySelectorAll(selector);
     } catch (error) { /* мост недоступен — обычный браузер */ }
   }
 
+  function reportPlayStart(track) {
+    if (!track) return;
+    if (localOnlyTrack(track.id)) {
+      if (bridgeMethod("recordLocalPlay")) bridgeCall("recordLocalPlay", Number(track.id), false, false);
+      return;
+    }
+    api("/api/play", { method: "POST", body: { id: track.id, seconds: 0 } }).catch(() => { });
+  }
+
+  function reportSkip(track) {
+    if (!track) return;
+    if (localOnlyTrack(track.id)) {
+      if (bridgeMethod("recordLocalSkip")) bridgeCall("recordLocalSkip", Number(track.id));
+      return;
+    }
+    api("/api/skip", { method: "POST", body: { id: track.id } }).catch(() => { });
+  }
+
+  function finishCurrentPlay(ended = false) {
+    const track = state.current;
+    if (!track || !state.playReported || state.playFinished) return;
+    state.playFinished = true;
+    const duration = Number.isFinite(audio.duration)
+      ? audio.duration : (Number(track.duration) || 0);
+    const seconds = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    const completed = !!ended || (duration > 0 && seconds >= duration * 0.8);
+    if (localOnlyTrack(track.id)) {
+      if (bridgeMethod("recordLocalPlay")) {
+        bridgeCall("recordLocalPlay", Number(track.id), true, completed);
+      }
+      return;
+    }
+    api("/api/play", {
+      method: "POST",
+      body: { id: track.id, seconds, completed, finish: true },
+    }).catch(() => { });
+  }
+
   function playTrack(track, index = 0, { recordSkip = true } = {}) {
     if (!track) return;
+    if (state.current && state.current.id !== track.id) {
+      finishCurrentPlay(false);
+    }
     if (recordSkip && state.current && state.current.id !== track.id
       && state.playReported && audio.currentTime > 1 && audio.currentTime < 20) {
-      api("/api/skip", { method: "POST", body: { id: state.current.id } }).catch(() => { });
+      reportSkip(state.current);
     }
 
     state.current = track;
     state.queueIndex = index;
     state.playReported = false;
+    state.playFinished = false;
     audio.src = track.audio_url;
     audio.play().then(() => {
       state.playReported = true;
-      api("/api/play", { method: "POST", body: { id: track.id, seconds: 0 } }).catch(() => { });
+      reportPlayStart(track);
     }).catch((error) => {
       if (error && (error.name === "AbortError" || error.name === "NotAllowedError")) return;
       toast("Не удалось воспроизвести файл");
@@ -1564,6 +2414,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
       state.queueIndex = 0;
     }
     state.waveMode = false;
+    stopAutoContinue();
   }
 
   function togglePlay() {
@@ -1579,18 +2430,241 @@ const $$ = (selector) => document.querySelectorAll(selector);
       audio.play().catch(() => { });
       if (!state.playReported) {
         state.playReported = true;
-        api("/api/play", { method: "POST", body: { id: state.current.id, seconds: 0 } }).catch(() => { });
+        reportPlayStart(state.current);
       }
     } else {
       audio.pause();
     }
   }
 
+  /* --- фильтр волны: исполнители и жанры --------------------------- */
+
+  function waveExcluded() {
+    const a = state.appearance || {};
+    return {
+      artists: normalizeNames(a.waveExcludedArtists),
+      genres: normalizeNames(a.waveExcludedGenres),
+    };
+  }
+
+  function waveFilterCount() {
+    const excluded = waveExcluded();
+    return excluded.artists.length + excluded.genres.length;
+  }
+
+  function waveFilterQuery() {
+    const excluded = waveExcluded();
+    let query = "";
+    if (excluded.artists.length) {
+      query += "&not_artists=" + encodeURIComponent(JSON.stringify(excluded.artists));
+    }
+    if (excluded.genres.length) {
+      query += "&not_genres=" + encodeURIComponent(JSON.stringify(excluded.genres));
+    }
+    return query;
+  }
+
+  function trackGenres(track) {
+    return String((track && track.genre) || "")
+      .split(/[,;/]/)
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function trackAllowedInWave(track) {
+    if (!track) return false;
+    const excluded = waveExcluded();
+    const artist = String(track.artist || "").trim().toLowerCase();
+    if (artist && excluded.artists.some((name) => name.toLowerCase() === artist)) {
+      return false;
+    }
+    if (excluded.genres.length) {
+      const genres = trackGenres(track);
+      const blocked = excluded.genres.map((name) => name.toLowerCase());
+      if (genres.some((genre) => blocked.indexOf(genre) !== -1)) return false;
+    }
+    return true;
+  }
+
+  function waveFilterChips() {
+    const excluded = waveExcluded();
+    const chips = [];
+    excluded.artists.forEach((name) => {
+      chips.push(`<span class="wave-filter-chip">
+        <span>Без исполнителя: <b>${esc(name)}</b></span>
+        <button type="button" data-action="unexclude-wave-artist" data-name="${esc(name)}"
+          title="Вернуть исполнителя в волну" aria-label="Вернуть ${esc(name)}">×</button>
+      </span>`);
+    });
+    excluded.genres.forEach((name) => {
+      chips.push(`<span class="wave-filter-chip">
+        <span>Без жанра: <b>${esc(name)}</b></span>
+        <button type="button" data-action="unexclude-wave-genre" data-name="${esc(name)}"
+          title="Вернуть жанр в волну" aria-label="Вернуть ${esc(name)}">×</button>
+      </span>`);
+    });
+    return chips.join("");
+  }
+
+  async function loadWaveFilterData(force = false) {
+    const fresh = state.waveFilterData && (Date.now() - state.waveFilterAt) < 60000;
+    if (!force && fresh) return;
+    try {
+      const data = await api("/api/wave/filters");
+      state.waveFilterData = {
+        artists: Array.isArray(data.artists) ? data.artists : [],
+        genres: Array.isArray(data.genres) ? data.genres : [],
+      };
+      state.waveFilterAt = Date.now();
+    } catch (error) {
+      // Старый сервер или офлайн: покажем хотя бы исполнителей с главной.
+      if (!state.waveFilterData) {
+        const boot = state.boot || {};
+        state.waveFilterData = {
+          artists: (boot.artists || []).map((a) => ({ name: a.name, count: a.count })),
+          genres: [],
+        };
+      }
+    }
+  }
+
+  function renderWaveFilterModal() {
+    const body = $("#wave-filter-body");
+    if (!body) return;
+    const countEl = $("#wave-filter-count");
+    if (countEl) {
+      const count = waveFilterCount();
+      countEl.textContent = count ? `Исключено: ${count}` : "Ничего не исключено";
+    }
+    const data = state.waveFilterData;
+    if (!data) {
+      body.innerHTML = `<div class="wf-empty">Загружаю список…</div>`;
+      return;
+    }
+    const query = state.waveFilterQuery.trim().toLowerCase();
+    const excluded = waveExcluded();
+    const excludedArtists = new Set(excluded.artists.map((name) => name.toLowerCase()));
+    const excludedGenres = new Set(excluded.genres.map((name) => name.toLowerCase()));
+    const visible = (items) => (items || []).filter(
+      (item) => !query || String(item.name || "").toLowerCase().includes(query));
+    const chips = (items, kind, excludedSet) => {
+      if (!items.length) return `<span class="wf-empty-line">Ничего не найдено</span>`;
+      return items.map((item) => {
+        const name = String(item.name || "");
+        const off = excludedSet.has(name.toLowerCase());
+        return `<button type="button" class="wf-chip${off ? " excluded" : ""}"
+          data-action="toggle-wave-${kind}" data-name="${esc(name)}" aria-pressed="${off}">
+          <span>${esc(name)}</span><small>${Number(item.count) || 0}</small>
+        </button>`;
+      }).join("");
+    };
+    const artists = visible(data.artists);
+    const genres = visible(data.genres);
+    body.innerHTML = `
+      <div class="wf-group">
+        <div class="wf-title">Исполнители <span>${(data.artists || []).length}</span></div>
+        <div class="wf-hint">Нажмите на имя, чтобы не играть его в волне. Нажмите ещё раз — вернуть.</div>
+        <div class="wf-chips">${chips(artists, "artist", excludedArtists)}</div>
+      </div>
+      <div class="wf-group">
+        <div class="wf-title">Жанры <span>${(data.genres || []).length}</span></div>
+        <div class="wf-hint">Можно убрать из волны целый жанр, например Rock или Jazz.</div>
+        <div class="wf-chips">${chips(genres, "genre", excludedGenres)}</div>
+      </div>`;
+  }
+
+  async function openWaveFilter() {
+    const modal = $("#wave-filter-modal");
+    if (!modal) return;
+    const ap = document.getElementById("appearance-modal");
+    if (ap && !ap.classList.contains("hidden")) hideAppearanceModal();
+    state.waveFilterQuery = "";
+    const search = $("#wave-filter-search");
+    if (search) search.value = "";
+    renderWaveFilterModal();
+    modal.classList.remove("hidden");
+    modal.setAttribute("aria-hidden", "false");
+    await loadWaveFilterData();
+    renderWaveFilterModal();
+    setTimeout(() => {
+      try { if (search) search.focus(); } catch (error) { /* ignore */ }
+    }, 80);
+  }
+
+  function hideWaveFilterModal() {
+    const modal = $("#wave-filter-modal");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    modal.setAttribute("aria-hidden", "true");
+  }
+
+  function setWaveExclusion(kind, name, excluded) {
+    const clean = String(name || "").trim();
+    if (!clean) return;
+    const field = kind === "genre" ? "waveExcludedGenres" : "waveExcludedArtists";
+    const list = normalizeNames(state.appearance[field]);
+    const index = list.findIndex((item) => item.toLowerCase() === clean.toLowerCase());
+    if (excluded && index === -1) list.push(clean);
+    if (!excluded && index !== -1) list.splice(index, 1);
+    state.appearance[field] = list;
+    state.waveExhausted = false;
+    saveAppearance();
+    renderWaveFilterModal();
+    refreshWaveAfterFilter().catch(() => { });
+  }
+
+  function toggleWaveExclusion(kind, name) {
+    const field = kind === "genre" ? "waveExcludedGenres" : "waveExcludedArtists";
+    const list = normalizeNames(state.appearance[field]);
+    const active = list.some((item) => item.toLowerCase() === String(name || "").trim().toLowerCase());
+    setWaveExclusion(kind, name, !active);
+  }
+
+  function resetWaveFilter() {
+    state.appearance.waveExcludedArtists = [];
+    state.appearance.waveExcludedGenres = [];
+    state.waveExhausted = false;
+    saveAppearance();
+    renderWaveFilterModal();
+    refreshWaveAfterFilter().catch(() => { });
+  }
+
+  async function refreshWaveAfterFilter() {
+    if (!state.waveMode) {
+      if (state.view === "wave") renderView();
+      return;
+    }
+    const current = state.current;
+    const before = state.queue.slice(0, Math.max(state.queueIndex, 0)).filter(trackAllowedInWave);
+    const after = state.queue.slice(state.queueIndex + 1).filter(trackAllowedInWave);
+    const currentAllowed = !!current && trackAllowedInWave(current);
+    state.queue = [...before, ...(current ? [current] : []), ...after];
+    state.queueIndex = current ? before.length : -1;
+    state.waveExhausted = false;
+    if (!current || currentAllowed) {
+      if (state.view === "wave") renderView();
+      return;
+    }
+    // Текущий трек попал под фильтр — сразу переключаемся на следующий.
+    if (after.length) {
+      playTrack(after[0], before.length + 1);
+    } else {
+      try { await fetchWaveMore(); } catch (error) { /* ignore */ }
+      const next = state.queue.findIndex(
+        (track, index) => index > state.queueIndex && trackAllowedInWave(track));
+      if (next !== -1) playTrack(state.queue[next], next);
+      else toast("Под фильтр волны не осталось треков");
+    }
+    if (state.view === "wave") renderView();
+  }
+
   async function fetchWaveMore(limit = 15) {
     const exclude = state.queue.slice(-50).map((t) => t.id);
     const seed = state.waveSeed ? `&seed=${state.waveSeed}` : "";
-    const data = await api(`/api/wave?limit=${limit}&exclude=${exclude.join(",")}${seed}`);
-    let fresh = (data.tracks || []).filter((t) => !state.queue.some((q) => q.id === t.id));
+    const data = await api(`/api/wave?limit=${limit}&exclude=${exclude.join(",")}${seed}${waveFilterQuery()}`);
+    let fresh = (data.tracks || [])
+      .filter((t) => !state.queue.some((q) => q.id === t.id))
+      .filter(trackAllowedInWave);
     const a = state.appearance || defaultAppearance();
     if (a.waveFilter === "liked") fresh = fresh.filter((t) => liked(t.id));
     if (a.waveFilter === "genre") {
@@ -1599,6 +2673,42 @@ const $$ = (selector) => document.querySelectorAll(selector);
     }
     state.queue.push(...fresh);
     return fresh.length;
+  }
+
+  // Похожие треки для подборки/плейлиста: в отличие от «Волны» фильтры
+  // оформления не применяются, а seed берётся из самой подборки.
+  async function fetchAutoMore(limit = 15) {
+    const exclude = state.queue.slice(-50).map((t) => t.id);
+    const seeds = (state.autoSeeds || []).filter((id) => Number.isFinite(id));
+    // Офлайн-сервер Android понимает только один seed.
+    const seedParam = seeds.length
+      ? `&seed=${state.offline ? seeds[0] : seeds.join(",")}`
+      : "";
+    const data = await api(`/api/wave?limit=${limit}&exclude=${exclude.join(",")}${seedParam}`);
+    const fresh = (data.tracks || []).filter((t) => !state.queue.some((q) => q.id === t.id));
+    state.queue.push(...fresh);
+    return fresh.length;
+  }
+
+  function armAutoContinue(tracks, title = "") {
+    const list = (tracks || []).filter((t) => t && Number.isFinite(Number(t.id)));
+    state.waveMode = false;
+    state.waveExhausted = false;
+    // Автопродолжение — только если пользователь включил его в настройках.
+    const enabled = !!(state.appearance && state.appearance.autoContinue);
+    state.autoContinue = enabled && list.length > 0;
+    state.autoSeeds = enabled ? list.slice(0, 8).map((t) => Number(t.id)) : [];
+    state.autoExhausted = false;
+    state.autoNotified = false;
+    state.autoTitle = enabled ? (title || "") : "";
+  }
+
+  function stopAutoContinue() {
+    state.autoContinue = false;
+    state.autoSeeds = [];
+    state.autoExhausted = false;
+    state.autoNotified = false;
+    state.autoTitle = "";
   }
 
   async function nextTrack(manual = true) {
@@ -1647,6 +2757,34 @@ const $$ = (selector) => document.querySelectorAll(selector);
         }
       } else if (state.repeat === "all") {
         next = 0;
+      } else if (state.autoContinue) {
+        if (state.autoExhausted) {
+          next = state.queue.length > 1 ? 0 : -1;
+        } else {
+          let added = 0;
+          let failed = false;
+          try {
+            added = await fetchAutoMore();
+          } catch (error) {
+            // Сеть пропала — не обрываем воспроизведение, а повторяем подборку.
+            failed = true;
+          }
+          if (added > 0) {
+            next = state.queueIndex + 1;
+            if (!state.autoNotified) {
+              state.autoNotified = true;
+              toast(state.autoTitle
+                ? `«${state.autoTitle}» продолжается похожими треками`
+                : "Подборка продолжается похожими треками");
+            }
+          } else {
+            state.autoExhausted = true;
+            next = state.queue.length > 1 ? 0 : -1;
+            toast(failed
+              ? "Нет связи с сервером — повторяем подборку"
+              : "Похожие треки закончились — повторяем подборку");
+          }
+        }
       } else {
         audio.pause();
         audio.currentTime = 0;
@@ -1656,7 +2794,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
     }
 
     if (next < 0 || !state.queue[next]) {
-      toast("Волна закончилась — включите другую");
+      toast(state.waveMode ? "Волна закончилась — включите другую" : "Подборка закончилась");
       audio.pause();
       audio.currentTime = 0;
       updatePlayButton();
@@ -1680,19 +2818,25 @@ const $$ = (selector) => document.querySelectorAll(selector);
   async function startWave(seed = null) {
     try {
       const seedParam = seed ? `&seed=${seed}` : "";
-      const data = await api(`/api/wave?limit=25${seedParam}`);
-      if (!data.tracks.length) {
-        toast("Добавьте музыку в фонотеку");
+      const data = await api(`/api/wave?limit=25${seedParam}${waveFilterQuery()}`);
+      const tracks = (data.tracks || []).filter(trackAllowedInWave);
+      if (!tracks.length) {
+        toast(data.tracks && data.tracks.length
+          ? "Все треки скрыты фильтром волны — ослабьте фильтр"
+          : "Добавьте музыку в фонотеку");
         return;
       }
       state.waveMode = true;
       state.waveSeed = seed || data.seed || null;
       state.waveExhausted = false;
-      state.queue = data.tracks;
-      playTrack(data.tracks[0], 0);
+      stopAutoContinue();
+      state.queue = tracks;
+      playTrack(tracks[0], 0);
       if (state.view !== "wave") navigate("wave");
       else renderView();
-      toast("Волна запущена");
+      toast(waveFilterCount()
+        ? `Волна запущена · фильтр: ${waveFilterCount()}`
+        : "Волна запущена");
     } catch (error) {
       toast(error.message);
     }
@@ -1827,37 +2971,135 @@ const $$ = (selector) => document.querySelectorAll(selector);
     $$("[data-action='like']").forEach((btn) => {
       const id = Number(btn.dataset.id);
       btn.classList.toggle("liked", liked(id));
-      btn.title = liked(id) ? "Убрать из любимого" : "Нравится";
+      setTip(btn, liked(id)
+        ? "Убрать из любимого"
+        : "Нравится — добавить в «Любимое» и чаще играть в «Волне»");
     });
-    if (state.current) $("#np-like").classList.toggle("liked", liked(state.current.id));
+    $$("[data-action='dislike']").forEach((btn) => {
+      const id = Number(btn.dataset.id);
+      btn.classList.toggle("disliked", disliked(id));
+      setTip(btn, disliked(id)
+        ? "Убрать оценку «не нравится»"
+        : "Не нравится — реже играть в «Волне» (первые 3 прослушивания влияют мягко)");
+    });
+    if (state.current) {
+      const npLike = $("#np-like");
+      npLike.classList.toggle("liked", liked(state.current.id));
+      setTip(npLike, liked(state.current.id)
+        ? "Убрать из любимого"
+        : "Нравится — добавить в «Любимое» и чаще играть в «Волне»");
+    }
   }
 
   async function toggleLike(trackId) {
     const id = Number(trackId);
     const isLiked = !liked(id);
-    if (isLiked) state.liked.add(id); else state.liked.delete(id);
+    const wasDisliked = disliked(id);
+    if (isLiked) {
+      state.liked.add(id);
+      state.disliked.delete(id);
+    } else {
+      state.liked.delete(id);
+    }
     syncLikeButtons();
-    reportAndroid(true);            // сердце в уведомлении следует состоянию
+    reportAndroid(true);
     if (state.boot) {
       state.boot.liked_ids = Array.from(state.liked);
       state.boot.liked_count = state.liked.size;
+      if (state.boot.disliked_ids) state.boot.disliked_ids = Array.from(state.disliked);
+    }
+    const applyLocal = (likedValue) => {
+      const local = localTrack(id);
+      if (local) { local.liked = likedValue; if (likedValue) local.disliked = false; }
+    };
+    if (localOnlyTrack(id)) {
+      applyLocal(isLiked);
+      if (bridgeMethod("setLocalLiked")) bridgeCall("setLocalLiked", id, isLiked);
+      if (!isLiked && wasDisliked) { /* no-op */ }
+      toast(isLiked ? "Добавлено в любимое" : "Убрано из любимого");
+      if (state.view === "liked") renderView();
+      return;
     }
     try {
       await api("/api/like", { method: "POST", body: { id, liked: isLiked } });
-      // Зеркалим в локальное офлайн-хранилище (чтобы офлайн-режим видел то же).
       if (!state.offline && bridgeMethod("setOfflineLiked")) {
-        try { androidBridge.setOfflineLiked(id, isLiked); } catch (e) { /* ignore */ }
+        try {
+          androidBridge.setOfflineLiked(id, isLiked);
+          if (isLiked && bridgeMethod("setOfflineDisliked")) androidBridge.setOfflineDisliked(id, false);
+        } catch (e) { /* ignore */ }
       }
+      applyLocal(isLiked);
       toast(isLiked ? "Добавлено в любимое" : "Убрано из любимого");
       if (state.view === "liked") renderView();
     } catch (error) {
-      // В офлайн-режиме локальный сервер уже сохранил лайк (пометил dirty).
       if (state.offline) {
         toast(isLiked ? "Добавлено в любимое (синхронизируется при подключении)" : "Убрано из любимого");
         if (state.view === "liked") renderView();
         return;
       }
-      if (isLiked) state.liked.delete(id); else state.liked.add(id);
+      if (isLiked) {
+        state.liked.delete(id);
+        if (wasDisliked) state.disliked.add(id);
+      } else {
+        state.liked.add(id);
+      }
+      syncLikeButtons();
+      reportAndroid(true);
+      toast(error.message);
+    }
+  }
+
+  async function toggleDislike(trackId) {
+    const id = Number(trackId);
+    const isDisliked = !disliked(id);
+    const wasLiked = liked(id);
+    if (isDisliked) {
+      state.disliked.add(id);
+      state.liked.delete(id);
+    } else {
+      state.disliked.delete(id);
+    }
+    syncLikeButtons();
+    reportAndroid(true);
+    if (state.boot) {
+      state.boot.liked_ids = Array.from(state.liked);
+      state.boot.liked_count = state.liked.size;
+      if (state.boot.disliked_ids) state.boot.disliked_ids = Array.from(state.disliked);
+    }
+    const applyLocal = (value) => {
+      const local = localTrack(id);
+      if (local) { local.disliked = value; if (value) local.liked = false; }
+    };
+    if (localOnlyTrack(id)) {
+      applyLocal(isDisliked);
+      if (bridgeMethod("setLocalDisliked")) bridgeCall("setLocalDisliked", id, isDisliked);
+      toast(isDisliked ? "Отмечено: не нравится" : "Оценка убрана");
+      if (state.view === "liked") renderView();
+      return;
+    }
+    try {
+      await api("/api/dislike", { method: "POST", body: { id, disliked: isDisliked } });
+      if (!state.offline && bridgeMethod("setOfflineDisliked")) {
+        try {
+          androidBridge.setOfflineDisliked(id, isDisliked);
+          if (isDisliked && bridgeMethod("setOfflineLiked")) androidBridge.setOfflineLiked(id, false);
+        } catch (e) { /* ignore */ }
+      }
+      applyLocal(isDisliked);
+      toast(isDisliked ? "Отмечено: не нравится" : "Оценка убрана");
+      if (state.view === "liked") renderView();
+    } catch (error) {
+      if (state.offline) {
+        toast(isDisliked ? "Отмечено: не нравится (синхронизируется при подключении)" : "Оценка убрана");
+        if (state.view === "liked") renderView();
+        return;
+      }
+      if (isDisliked) {
+        state.disliked.delete(id);
+        if (wasLiked) state.liked.add(id);
+      } else {
+        state.disliked.add(id);
+      }
       syncLikeButtons();
       reportAndroid(true);
       toast(error.message);
@@ -1895,25 +3137,45 @@ const $$ = (selector) => document.querySelectorAll(selector);
     $("#npo-meta").textContent = [track.album, track.year].filter(Boolean).join(" · ");
 
     const tags = [];
-    if (track.bpm) tags.push(`<span class="tag accent">${Math.round(track.bpm)} BPM</span>`);
-    if (track.key) tags.push(`<span class="tag">${esc(track.key)}</span>`);
-    if (track.genre) tags.push(`<span class="tag">${esc(String(track.genre).split(",")[0])}</span>`);
-    if (track.duration) tags.push(`<span class="tag">${fmtTime(track.duration)}</span>`);
+    if (track.bpm) {
+      const bpm = Math.round(track.bpm);
+      tags.push(`<span class="tag accent" data-tip="${esc(`Темп: ${bpm} ударов в минуту`)}" aria-label="${esc(`Темп: ${bpm} ударов в минуту`)}">${bpm} BPM</span>`);
+    }
+    if (track.key) {
+      const minor = String(track.key).endsWith("m");
+      const tip = `Тональность: ${track.key} (${minor ? "минор" : "мажор"})`;
+      tags.push(`<span class="tag" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${esc(track.key)}</span>`);
+    }
+    if (track.genre) {
+      const genre = String(track.genre).split(",")[0];
+      const tip = `Жанр: ${genre}`;
+      tags.push(`<span class="tag" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${esc(genre)}</span>`);
+    }
+    if (track.duration) {
+      tags.push(`<span class="tag" data-tip="Длительность трека" aria-label="Длительность трека">${fmtTime(track.duration)}</span>`);
+    }
     $("#npo-tags").innerHTML = tags.join("");
 
-    $("#npo-source").textContent = state.waveMode ? "Волна · сейчас играет" : "Сейчас играет";
+    $("#npo-source").textContent = state.waveMode
+      ? "Волна · сейчас играет"
+      : state.autoContinue
+        ? (state.autoTitle ? `«${state.autoTitle}» · похожие` : "Подборка · похожие")
+        : "Сейчас играет";
 
     const likeBtn = $("#npo-like");
     likeBtn.disabled = false;
     likeBtn.dataset.action = "like";
     likeBtn.dataset.id = String(track.id);
     likeBtn.classList.toggle("liked", liked(track.id));
-    likeBtn.title = liked(track.id) ? "Убрать из любимого" : "Нравится";
+    setTip(likeBtn, liked(track.id)
+      ? "Убрать из любимого"
+      : "Нравится — добавить в «Любимое» и чаще играть в «Волне»");
     const dlBtn = $("#npo-download");
     if (dlBtn && bridgeMethod("downloadTrack")) {
       dlBtn.disabled = false;
       dlBtn.dataset.action = "download";
       dlBtn.dataset.id = String(track.id);
+      setTip(dlBtn, `Скачать ${downloadTarget()}`);
     }
     $("#npo-wave-btn").disabled = false;
     applyDownloadButtons();
@@ -1945,7 +3207,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
           <div>${isCurrent ? '<div class="eq"><i></i><i></i><i></i></div>' : ""}</div>
         </div>`;
     }).join("");
-    el.innerHTML = `<h2>${state.waveMode ? "Дальше в волне" : "Очередь"}</h2>${rows}`;
+    el.innerHTML = `<h2>${state.waveMode ? "Дальше в волне"
+      : state.autoContinue ? "Дальше в подборке" : "Очередь"}</h2>${rows}`;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2236,6 +3499,12 @@ const $$ = (selector) => document.querySelectorAll(selector);
       return;
     }
 
+    if (action === "dislike") {
+      event.stopPropagation();
+      toggleDislike(target.dataset.id);
+      return;
+    }
+
     if (action === "remove-download") {
       event.stopPropagation();
       removeDownload(Number(target.dataset.id));
@@ -2342,6 +3611,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
         }
       }
       state.waveMode = false;
+      if (state.view === "collection") armAutoContinue(state.context);
+      else stopAutoContinue();
       playById(id, state.context);
       return;
     }
@@ -2354,6 +3625,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
         return;
       }
       if (state.waveMode) state.waveMode = false;
+      stopAutoContinue();
       const boot = state.boot;
       const pool = [...((boot && boot.continuation) || []), ...((boot && boot.recent) || [])];
       const index = pool.findIndex((t) => t.id === id);
@@ -2382,8 +3654,11 @@ const $$ = (selector) => document.querySelectorAll(selector);
     if (action === "play-collection") {
       event.stopPropagation();
       try {
-        const data = await api(`/api/collection/${encodeURIComponent(target.dataset.key)}`);
+        const data = await api(collectionUrl(target.dataset.key));
         if (!data.tracks.length) return toast("В подборке нет треков");
+        state.waveMode = false;
+        armAutoContinue(data.tracks, data.collection.title);
+        state.context = data.tracks;
         state.queue = data.tracks;
         playTrack(data.tracks[0], 0);
         toast(`Играет: ${data.collection.title}`);
@@ -2396,6 +3671,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
     if (action === "play-context") {
       if (!state.context.length) return toast("Список пуст");
       state.queue = state.context;
+      if (state.view === "collection") armAutoContinue(state.context);
+      else stopAutoContinue();
       playTrack(state.context[0], 0);
       return;
     }
@@ -2403,6 +3680,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
     if (action === "shuffle-context") {
       if (!state.context.length) return toast("Список пуст");
       state.queue = [...state.context];
+      if (state.view === "collection") armAutoContinue(state.context);
+      else stopAutoContinue();
       state.shuffle = true;
       $("#btn-shuffle").classList.add("active");
       const index = Math.floor(Math.random() * state.queue.length);
@@ -2425,8 +3704,107 @@ const $$ = (selector) => document.querySelectorAll(selector);
       return;
     }
 
+    if (action === "open-wave-filter") {
+      openWaveFilter();
+      return;
+    }
+
+    if (action === "toggle-wave-artist" || action === "toggle-wave-genre") {
+      event.stopPropagation();
+      toggleWaveExclusion(
+        action === "toggle-wave-genre" ? "genre" : "artist",
+        target.dataset.name || "");
+      return;
+    }
+
+    if (action === "exclude-wave-artist") {
+      event.stopPropagation();
+      const name = String(target.dataset.name || "").trim();
+      if (!name) return;
+      setWaveExclusion("artist", name, true);
+      toast(`Больше не играем: ${name}`);
+      if (state.view === "artist") renderView();
+      return;
+    }
+
+    if (action === "unexclude-wave-artist") {
+      event.stopPropagation();
+      const name = String(target.dataset.name || "").trim();
+      setWaveExclusion("artist", name, false);
+      toast(`Исполнитель возвращён в волну: ${name}`);
+      if (state.view === "artist") renderView();
+      return;
+    }
+
+    if (action === "unexclude-wave-genre") {
+      event.stopPropagation();
+      setWaveExclusion("genre", target.dataset.name || "", false);
+      toast(`Жанр возвращён в волну: ${target.dataset.name || ""}`);
+      return;
+    }
+
+    if (action === "reset-wave-filter") {
+      event.stopPropagation();
+      resetWaveFilter();
+      toast("Фильтр волны сброшен");
+      return;
+    }
+
     if (action === "toggle-play") {
       togglePlay();
+      return;
+    }
+
+    if (action === "watch-video") {
+      state.videoCurrent = Number(target.dataset.id);
+      renderView();
+      return;
+    }
+
+    if (action === "save-video") {
+      const id = Number(target.dataset.id);
+      const link = document.createElement("a");
+      link.href = "/api/video/" + id;
+      link.download = "video-" + id + ".mp4";
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast("Скачиваем видео на устройство");
+      return;
+    }
+
+    if (action === "delete-video") {
+      const id = Number(target.dataset.id);
+      try {
+        await api("/api/videos/" + id, { method: "DELETE" });
+        if (state.videoCurrent === id) state.videoCurrent = null;
+        toast("Видео удалено с сервера");
+        renderView();
+      } catch (error) {
+        toast(error.message);
+      }
+      return;
+    }
+
+    if (action === "video-form-open") {
+      state.videoFormOpen = true;
+      videoTarget = state.videoTarget;
+      $$("[data-video-target]").forEach((el) => {
+        const active = el.getAttribute("data-video-target") === videoTarget;
+        el.classList.toggle("active", active);
+        el.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      renderView();
+      const input = $("#video-url");
+      if (input) setTimeout(() => { try { input.focus(); } catch (error) {} }, 50);
+      return;
+    }
+
+    if (action === "video-form-close") {
+      state.videoFormOpen = false;
+      clearTimeout(videoPollTimer);
+      renderView();
       return;
     }
 
@@ -2590,6 +3968,13 @@ const $$ = (selector) => document.querySelectorAll(selector);
   document.addEventListener("keydown", (event) => {
     const tag = (event.target.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea") return;
+    const handCard = event.target.closest && event.target.closest("[data-hand-card]");
+    if (handCard && (event.code === "Space" || event.key === "Enter")
+      && event.target === handCard) {
+      event.preventDefault();
+      handCard.click();
+      return;
+    }
     if (event.code === "Space") {
       event.preventDefault();
       togglePlay();
@@ -2604,6 +3989,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
       event.preventDefault();
       seekBy(-5);
     } else if (event.code === "Escape") {
+      const wf = document.getElementById("wave-filter-modal");
+      if (wf && !wf.classList.contains("hidden")) { hideWaveFilterModal(); return; }
       const ap = document.getElementById("appearance-modal");
       if (ap && !ap.classList.contains("hidden")) { hideAppearanceModal(); return; }
       closeNowPlaying();
@@ -2627,7 +4014,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
   });
   audio.addEventListener("durationchange", updateProgress);
   audio.addEventListener("progress", updateProgress);
-  audio.addEventListener("ended", () => nextTrack(false).catch(() => { }));
+  audio.addEventListener("ended", () => {
+    finishCurrentPlay(true);
+    nextTrack(false).catch(() => { });
+  });
   audio.addEventListener("error", () => {
     if (state.current) {
       const canOffline = !state.offline && bridgeMethod("openOffline")
@@ -2660,6 +4050,15 @@ const $$ = (selector) => document.querySelectorAll(selector);
   if (appearanceBtn) appearanceBtn.addEventListener("click", showAppearanceModal);
   const appearanceModal = $("#appearance-modal");
   const appearanceBody = $("#appearance-body");
+
+  window.addEventListener("resize", () => {
+    if (state && state.appearance && Number(state.appearance.screenRotation)) applyScreenRotation();
+    syncCarModeAuto();
+  });
+  window.addEventListener("orientationchange", () => {
+    setTimeout(() => { applyScreenRotation(); syncCarModeAuto(); }, 60);
+    setTimeout(() => { applyScreenRotation(); syncCarModeAuto(); }, 250);
+  });
 
   function setUiHidden(id, hidden) {
     $$(`[data-ui="${id}"]`).forEach((el) => { el.style.display = hidden ? "none" : ""; });
@@ -2798,6 +4197,11 @@ const $$ = (selector) => document.querySelectorAll(selector);
     const playerRows = a.playerOrder.map((id) => PLAYER_ITEMS.find((x) => x.id === id)).filter(Boolean).map((item) => appearanceRow(item, "player")).join("");
     const trackRows = (a.trackColsOrder || TRACK_LIST_ITEMS.map((x) => x.id)).map((id) => TRACK_LIST_ITEMS.find((x) => x.id === id)).filter(Boolean).map((item) => appearanceRow(item, "trackcols")).join("");
     const accent = normalizeHexColor(a.accent, (THEMES.find((t) => t.id === a.theme) || THEMES[0]).color);
+    const nativeSettings = isDesktopClient()
+      ? { label: "Сервер и скачанное на компьютере", hint: "Адрес сервера, режим онлайн/офлайн и скачанные треки." }
+      : bridgeMethod("openNativeSettings")
+        ? { label: "Сервер, скачанное и обновления", hint: "Адрес сервера, папка загрузок, Bluetooth и обновление приложения." }
+        : null;
     appearanceBody.innerHTML = `
       <div class="ap-section">
         <div class="ap-title">Тема</div>
@@ -2812,6 +4216,46 @@ const $$ = (selector) => document.querySelectorAll(selector);
             <span>${esc(accent.toUpperCase())}</span>
           </label>
           <button type="button" class="btn ghost ap-accent-reset" id="accent-reset">Цвет темы</button>
+        </div>
+      </div>
+      ${nativeSettings ? `
+      <div class="ap-section">
+        <div class="ap-title">Приложение</div>
+        <div class="ap-note">${esc(nativeSettings.hint)}</div>
+        <button type="button" class="btn ghost" id="open-native-settings">${esc(nativeSettings.label)}</button>
+      </div>` : ""}
+      <div class="ap-section">
+        <div class="ap-title">Магнитола / авто</div>
+        <div class="ap-note">Крупный интерфейс для экрана в машине. Если автоповорот на устройстве сломан, зафиксируйте поворот вручную.</div>
+        <label class="ap-check ap-compact-toggle">
+          <input type="checkbox" id="car-mode"${a.carMode ? " checked" : ""}>
+          <span>Режим магнитолы (крупные кнопки и текст)</span>
+        </label>
+        <div class="ap-accent-row" style="margin-bottom:4px">
+          <label class="ap-radio" style="gap:8px">
+            <span>Поворот экрана</span>
+            <select id="screen-rotation" style="min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)">
+              <option value="0"${Number(a.screenRotation) === 0 ? " selected" : ""}>0° (как есть)</option>
+              <option value="90"${Number(a.screenRotation) === 90 ? " selected" : ""}>90°</option>
+              <option value="180"${Number(a.screenRotation) === 180 ? " selected" : ""}>180°</option>
+              <option value="270"${Number(a.screenRotation) === 270 ? " selected" : ""}>270°</option>
+            </select>
+          </label>
+        </div>
+        <div class="ap-note">Поворот применяется к интерфейсу MyMusic и сохраняется на этом устройстве.</div>
+      </div>
+      <div class="ap-section">
+        <div class="ap-title">Обозначения у треков</div>
+        <div class="ap-note">Наведите курсор или фокус на значок в строке трека — появится подсказка. Вот что они значат:</div>
+        <div class="tip-legend">
+          <div><b>♥</b><span>Нравится — в «Любимое» и чаще в «Волне»</span></div>
+          <div><b>👎</b><span>Не нравится — реже в «Волне»</span></div>
+          <div><b>＋</b><span>Добавить в очередь воспроизведения</span></div>
+          <div><b>↓ / ✓</b><span>Скачать на устройство / уже скачано</span></div>
+          <div><b>🗑</b><span>Убрать из скачанных</span></div>
+          <div><b>↥</b><span>Отправить на главный сервер</span></div>
+          <div><b>BPM</b><span>Темп: ударов в минуту</span></div>
+          <div><b>C / Cm</b><span>Тональность: мажор / минор</span></div>
         </div>
       </div>
       <div class="ap-section">
@@ -2833,6 +4277,25 @@ const $$ = (selector) => document.querySelectorAll(selector);
           <label class="ap-radio"><input type="radio" name="wave-filter" value="unheard"${a.waveFilter === 'unheard' ? ' checked' : ''}><span>Менее прослушанные</span></label>
           <label class="ap-radio"><input type="radio" name="wave-filter" value="genre"${a.waveFilter === 'genre' ? ' checked' : ''}><span>Похожий жанр</span></label>
         </div>
+        <div class="ap-note">${waveFilterCount()
+          ? `Исключено из волны: ${waveFilterCount()}.`
+          : "Можно убрать конкретных исполнителей или целые жанры."}</div>
+        <button type="button" class="btn ghost" data-action="open-wave-filter">
+          ${ICON.filter} Исполнители и жанры в волне
+        </button>
+      </div>
+      <div class="ap-section">
+        <div class="ap-title">Автозагрузка и продолжение</div>
+        <div class="ap-note">По умолчанию выключено: плеер играет только выбранное, ничего не догружает само.</div>
+        <label class="ap-check ap-compact-toggle">
+          <input type="checkbox" id="auto-continue"${a.autoContinue === true ? " checked" : ""}>
+          <span>Продолжать подборку похожими треками</span>
+        </label>
+        <label class="ap-check ap-compact-toggle">
+          <input type="checkbox" id="auto-download"${a.autoDownload === true ? " checked" : ""}>
+          <span>Автоматически скачивать новые треки</span>
+        </label>
+        <div class="ap-note">Второй пункт работает в приложении MyMusic для Android: в память телефона попадут любимые и недавние треки.</div>
       </div>
       <div class="ap-section">
         <div class="ap-title">Список треков (везде)</div>
@@ -2867,6 +4330,24 @@ const $$ = (selector) => document.querySelectorAll(selector);
   }
   function hideAppearanceModal() { appearanceModal.classList.add("hidden"); }
   window.mymusicOpenAppearance = showAppearanceModal;
+
+  const waveFilterModal = $("#wave-filter-modal");
+  if (waveFilterModal) {
+    const closeWaveFilter = $("#wave-filter-close");
+    const doneWaveFilter = $("#wave-filter-done");
+    if (closeWaveFilter) closeWaveFilter.addEventListener("click", hideWaveFilterModal);
+    if (doneWaveFilter) doneWaveFilter.addEventListener("click", hideWaveFilterModal);
+    waveFilterModal.addEventListener("click", (event) => {
+      if (event.target.closest("[data-wave-filter-close]")) hideWaveFilterModal();
+    });
+    const waveFilterSearch = $("#wave-filter-search");
+    if (waveFilterSearch) {
+      waveFilterSearch.addEventListener("input", () => {
+        state.waveFilterQuery = waveFilterSearch.value || "";
+        renderWaveFilterModal();
+      });
+    }
+  }
 
   function moveAppearanceItem(group, id, dir) {
     const key = group === "sidebar" ? "sidebarOrder" : group === "player" ? "playerOrder" : "trackColsOrder";
@@ -2917,6 +4398,16 @@ const $$ = (selector) => document.querySelectorAll(selector);
     appearanceModal.addEventListener("click", (event) => {
       const target = event.target.closest("[data-appearance-close], #appearance-close, #appearance-done");
       if (target) { hideAppearanceModal(); return; }
+      if (event.target.closest("#open-native-settings")) {
+        const method = bridgeMethod("openNativeSettings")
+          ? "openNativeSettings"
+          : (isDesktopClient() && bridgeMethod("openSettings") ? "openSettings" : "");
+        hideAppearanceModal();
+        if (method) {
+          try { androidBridge[method](); } catch (error) { /* нет моста — остаёмся в браузере */ }
+        }
+        return;
+      }
       const themeBtn = event.target.closest("[data-theme-id]");
       if (themeBtn) {
         const themeId = themeBtn.dataset.themeId;
@@ -2954,6 +4445,17 @@ const $$ = (selector) => document.querySelectorAll(selector);
         saveAppearance(); applyAppearance();
         return;
       }
+      if (event.target && event.target.id === "car-mode") {
+        state.appearance.carMode = !!event.target.checked;
+        saveAppearance(); applyAppearance();
+        return;
+      }
+      if (event.target && event.target.id === "screen-rotation") {
+        const v = Number(event.target.value);
+        state.appearance.screenRotation = [0, 90, 180, 270].indexOf(v) !== -1 ? v : 0;
+        saveAppearance(); applyAppearance();
+        return;
+      }
       if (event.target && event.target.name === "player-layout") {
         state.appearance.playerLayout = event.target.value || "default";
         saveAppearance(); applyAppearance();
@@ -2970,9 +4472,22 @@ const $$ = (selector) => document.querySelectorAll(selector);
         saveAppearance(); if (state.view === "wave") renderView();
         return;
       }
-      if (event.target && event.target.name === "wave-filter") {
+      if (event.target && event.target.id === "wave-filter") {
         state.appearance.waveFilter = event.target.value || "all";
         saveAppearance(); if (state.view === "wave") renderView();
+        return;
+      }
+      if (event.target && event.target.id === "auto-continue") {
+        state.appearance.autoContinue = !!event.target.checked;
+        saveAppearance();
+        if (!state.appearance.autoContinue) stopAutoContinue();
+        if (state.view === "collection") renderView();
+        return;
+      }
+      if (event.target && event.target.id === "auto-download") {
+        state.appearance.autoDownload = !!event.target.checked;
+        saveAppearance();
+        if (state.appearance.autoDownload) autoSyncNewTracks().catch(() => { });
         return;
       }
       const toggle = event.target.closest("[data-ap-toggle]");
@@ -2986,7 +4501,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
     appearanceReset.addEventListener("click", () => {
       state.appearance = defaultAppearance();
       saveAppearance(); applyAppearance(); renderAppearanceModal();
-      toast("Оформление сброшено");
+      stopAutoContinue();
+      toast("Оформление и автозагрузка сброшены");
     });
   }
 
@@ -3004,6 +4520,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
   const ytErrorBox = $("#yt-error");
   let ytPollTimer = null;
   let ytTarget = "device";
+  let ytKind = "audio";
   // id заданий, для которых сохранение на устройство уже запущено.
   const ytSavedJobs = new Set();
 
@@ -3019,6 +4536,18 @@ const $$ = (selector) => document.querySelectorAll(selector);
     youtubeBtn.classList.toggle("hidden", !visible);
   }
 
+  function ytEndpoint(action) {
+    const isAudio = ytKind === "audio";
+    if (ytTarget === "library") {
+      return action === "status"
+        ? (isAudio ? "/api/youtube/status" : "/api/youtube/video/status")
+        : (isAudio ? "/api/youtube/download" : "/api/youtube/video/download");
+    }
+    return action === "status"
+      ? (isAudio ? "/api/youtube/device/status" : "/api/youtube/video/device/status")
+      : (isAudio ? "/api/youtube/device" : "/api/youtube/video/device");
+  }
+
   function ytApplyTarget() {
     if (!ytModal) return;
     if (!ytIsAdmin()) ytTarget = "device";
@@ -3028,11 +4557,25 @@ const $$ = (selector) => document.querySelectorAll(selector);
       btn.classList.toggle("active", target === ytTarget);
       btn.setAttribute("aria-selected", target === ytTarget ? "true" : "false");
     });
+    $$("[data-yt-kind]").forEach((btn) => {
+      const kind = btn.getAttribute("data-yt-kind");
+      btn.classList.toggle("active", kind === ytKind);
+      btn.setAttribute("aria-selected", kind === ytKind ? "true" : "false");
+    });
     const note = $("#yt-target-note");
     if (note) {
-      note.textContent = ytTarget === "library"
-        ? "Файл попадёт в общую фонотеку на сервере и станет доступен всем профилям."
-        : "Файл скачается на телефон или компьютер и не попадёт в общую фонотеку.";
+      if (ytTarget === "library") {
+        note.textContent = ytKind === "audio"
+          ? "Аудио попадёт в общую фонотеку на сервере и станет доступно всем профилям."
+          : "Видео попадёт в общую библиотеку на сервере и станет доступно всем профилям.";
+      } else {
+        note.textContent = ytKind === "audio"
+          ? "Аудиофайл скачается на телефон или компьютер и не попадёт в общую фонотеку."
+          : "Видеофайл скачается на устройство. В Android офлайн-видео сохранится в приложении.";
+      }
+    }
+    if (ytSubmit) {
+      ytSubmit.innerHTML = ICON.download + (ytKind === "audio" ? " Скачать аудио" : " Скачать видео");
     }
   }
 
@@ -3056,8 +4599,28 @@ const $$ = (selector) => document.querySelectorAll(selector);
     const relative = job.download_url || "";
     if (!relative) return;
     const url = new URL(relative, window.location.href).href;
-    const filename = job.filename || "youtube-audio.mp3";
-    ytSetProgress(100, "Сохраняем на устройство…");
+    const isAudio = ytKind === "audio";
+    const filename = job.filename || (isAudio ? "youtube-audio.mp3" : "youtube-video.mp4");
+    ytSetProgress(100, isAudio ? "Сохраняем аудио на устройство…" : "Сохраняем видео на устройство…");
+
+    if (!isAudio && androidBridge && typeof androidBridge.downloadVideo === "function") {
+      try {
+        const id = Number(job.id) || Date.now();
+        androidBridge.downloadVideo(JSON.stringify({
+          id,
+          download_url: url,
+          filename,
+          title: job.title || filename,
+          size: Number(job.size) || 0,
+          duration: Number(job.duration) || 0,
+          ext: "mp4",
+        }));
+        toast("Сохраняем видео на устройство: " + filename);
+        return;
+      } catch (error) {
+        // fallback ниже
+      }
+    }
     if (androidBridge && typeof androidBridge.saveYoutubeAudio === "function") {
       let started = false;
       try {
@@ -3066,11 +4629,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
         started = false;
       }
       if (started) {
-        toast("Скачиваем на устройство: " + filename);
+        toast((isAudio ? "Скачиваем аудио на устройство: " : "Скачиваем файл на устройство: ") + filename);
         return;
       }
     }
-    // Браузер: обычная загрузка файла.
     try {
       const link = document.createElement("a");
       link.href = url;
@@ -3081,7 +4643,7 @@ const $$ = (selector) => document.querySelectorAll(selector);
       link.remove();
       toast("Файл скачивается: " + filename);
     } catch (error) {
-      ytShowError("Не удалось начать сохранение файла");
+      ytShowError(isAudio ? "Не удалось начать сохранение аудио" : "Не удалось начать сохранение файла");
     }
   }
 
@@ -3101,18 +4663,18 @@ const $$ = (selector) => document.querySelectorAll(selector);
     const labels = {
       queued: "В очереди…",
       downloading: "Скачивание с YouTube…",
-      converting: "Конвертация в mp3…",
-      importing: "Добавление в фонотеку…",
+      converting: ytKind === "audio" ? "Конвертация в mp3…" : "Подготовка видео…",
+      importing: ytKind === "audio" ? "Добавление в фонотеку…" : "Сохранение видео…",
       scanning: "Обновление фонотеки…",
       ready: "Готово — сохраняем на устройство…",
       done: mode === "library"
-        ? "Готово — трек добавлен в фонотеку"
+        ? (ytKind === "audio" ? "Готово — трек добавлен в фонотеку" : "Готово — видео добавлено в библиотеку")
         : "Файл сохранён на устройство",
       error: "Ошибка",
     };
     const detail = job.detail || labels[job.status] || job.status;
     let text = job.status === "error"
-      ? (job.error || "Не удалось скачать видео")
+      ? (job.error || (ytKind === "audio" ? "Не удалось скачать аудио" : "Не удалось скачать видео"))
       : detail;
     if (mode === "library" && job.title && job.status === "done") {
       text += `: ${job.title}`;
@@ -3146,12 +4708,11 @@ const $$ = (selector) => document.querySelectorAll(selector);
   async function ytPollStatus() {
     if (!ytModal || ytModal.classList.contains("hidden")) return;
     const mode = ytTarget;
-    const endpoint = mode === "library"
-      ? "/api/youtube/status"
-      : "/api/youtube/device/status";
+    const kind = ytKind;
+    const endpoint = ytEndpoint("status");
     try {
       const data = await api(endpoint);
-      if (mode !== ytTarget) return;
+      if (mode !== ytTarget || kind !== ytKind) return;
       ytRenderJob(data && data.job, data && data.available, mode);
     } catch (error) {
       if (error.status === 401) {
@@ -3218,6 +4779,17 @@ const $$ = (selector) => document.querySelectorAll(selector);
         ytPollStatus();
       });
     });
+    $$("[data-yt-kind]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const kind = btn.getAttribute("data-yt-kind");
+        ytKind = kind === "video" ? "video" : "audio";
+        ytApplyTarget();
+        ytShowError("");
+        ytStatusBox.classList.add("hidden");
+        clearTimeout(ytPollTimer);
+        ytPollStatus();
+      });
+    });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !ytModal.classList.contains("hidden")) {
         hideYoutubeModal();
@@ -3248,11 +4820,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
       }
       ytSubmit.disabled = true;
       ytSetProgress(0, "Отправляем запрос…");
-      const endpoint = ytTarget === "library"
-        ? "/api/youtube/download"
-        : "/api/youtube/device";
       try {
-        const data = await api(endpoint, {
+        const data = await api(ytEndpoint("start"), {
           method: "POST",
           body: { url, confirm: true },
         });
@@ -3263,6 +4832,208 @@ const $$ = (selector) => document.querySelectorAll(selector);
       }
     });
   }
+
+  /* --- загрузка видео с YouTube --- */
+
+  let videoPollTimer = null;
+  let videoTarget = "device";
+
+  function videoShowError(message) {
+    const box = $("#video-error");
+    if (!box) return;
+    box.textContent = message || "";
+    box.classList.toggle("hidden", !message);
+  }
+
+  function videoSetProgress(percent, text) {
+    const box = $("#video-status");
+    const bar = $("#video-progress-bar");
+    const label = $("#video-status-text");
+    if (!box || !bar || !label) return;
+    box.classList.remove("hidden");
+    bar.style.width = Math.max(0, Math.min(100, Number(percent) || 0)) + "%";
+    label.textContent = text || "";
+  }
+
+  function videoDeliverToDevice(job) {
+    const relative = job.download_url || "";
+    if (!relative) return;
+    const url = new URL(relative, window.location.href).href;
+    const isAudio = state.videoDownloadKind === "audio";
+    const filename = job.filename || (isAudio ? "youtube-audio.mp3" : "youtube-video.mp4");
+    videoSetProgress(100, isAudio ? "Сохраняем аудио на устройство…" : "Сохраняем видео на устройство…");
+    if (!isAudio && androidBridge && typeof androidBridge.downloadVideo === "function") {
+      try {
+        const id = Number(job.id) || Date.now();
+        const payload = {
+          id: id,
+          download_url: url,
+          filename: filename,
+          title: job.title || filename,
+          size: Number(job.size) || 0,
+          duration: Number(job.duration) || 0,
+          ext: "mp4",
+        };
+        androidBridge.downloadVideo(JSON.stringify(payload));
+        toast("Сохраняем видео на устройство: " + filename);
+        return;
+      } catch (error) {
+        // Старый клиент не умеет видео — пробуем старый путь ниже.
+      }
+    }
+    if (androidBridge && typeof androidBridge.saveYoutubeAudio === "function") {
+      let started = false;
+      try { started = !!androidBridge.saveYoutubeAudio(url, filename); } catch (error) { started = false; }
+      if (started) {
+        toast((isAudio ? "Скачиваем аудио на устройство: " : "Скачиваем видео на устройство: ") + filename);
+        return;
+      }
+    }
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast("Файл скачивается: " + filename);
+    } catch (error) {
+      videoShowError(isAudio ? "Не удалось начать сохранение аудио" : "Не удалось начать сохранение видео");
+    }
+  }
+
+  function videoRenderJob(job, available) {
+    const submit = $("#video-submit");
+    if (!job) {
+      const status = $("#video-status");
+      if (status) status.classList.add("hidden");
+      videoShowError("");
+      if (submit) submit.disabled = available === false;
+      if (available === false) videoShowError("yt-dlp не установлен на сервере.");
+      return;
+    }
+    const active = YT_ACTIVE.indexOf(job.status) !== -1;
+    if (submit) submit.disabled = active;
+    const text = job.status === "error"
+      ? (job.error || "Не удалось скачать видео")
+      : (job.detail || job.status);
+    videoSetProgress(job.status === "ready" || job.status === "done" ? 100 : (job.progress || 0), text);
+    videoShowError(job.status === "error" ? text : "");
+    clearTimeout(videoPollTimer);
+    if (active) {
+      videoPollTimer = setTimeout(videoPoll, 1200);
+    } else if (videoTarget === "device" && job.status === "ready") {
+      const key = String(job.id || "");
+      if (key && state.videoSavedJobs.indexOf(key) === -1) {
+        state.videoSavedJobs.push(key);
+        videoDeliverToDevice(job);
+      }
+      videoPollTimer = setTimeout(videoPoll, 3000);
+    } else if (job.status === "done" && videoTarget === "library") {
+      toast(state.videoDownloadKind === "audio"
+        ? "Аудио добавлено в фонотеку"
+        : "Видео добавлено в библиотеку");
+      renderView();
+    }
+  }
+
+  function videoEndpoint(kind, target, action) {
+    const isAudio = kind === "audio";
+    if (target === "library") {
+      return action === "status"
+        ? (isAudio ? "/api/youtube/status" : "/api/youtube/video/status")
+        : (isAudio ? "/api/youtube/download" : "/api/youtube/video/download");
+    }
+    return action === "status"
+      ? (isAudio ? "/api/youtube/device/status" : "/api/youtube/video/device/status")
+      : (isAudio ? "/api/youtube/device" : "/api/youtube/video/device");
+  }
+
+  async function videoPoll() {
+    if (!state.videoFormOpen || state.offline || state.view !== "videos") return;
+    const endpoint = videoEndpoint(state.videoDownloadKind, videoTarget, "status");
+    try {
+      const data = await api(endpoint);
+      videoRenderJob(data && data.job, data && data.available);
+    } catch (error) {
+      videoShowError(error.message);
+    }
+  }
+
+  viewEl.addEventListener("play", (event) => {
+    const player = event.target;
+    if (!player || player.id !== "video-player" || player.dataset.playReported) return;
+    player.dataset.playReported = "1";
+    if (!state.videoCurrent || state.offline) return;
+    api("/api/video/" + state.videoCurrent + "/play", { method: "POST", body: {} })
+      .catch(() => {});
+  }, true);
+
+  viewEl.addEventListener("submit", async (event) => {
+    if (event.target.id !== "video-download-form") return;
+    event.preventDefault();
+    videoShowError("");
+    const confirm = $("#video-confirm");
+    const urlInput = $("#video-url");
+    if (!confirm || !confirm.checked) {
+      videoShowError("Подтвердите, что скачивание не нарушает авторские права.");
+      return;
+    }
+    if (!urlInput || !urlInput.value.trim()) {
+      videoShowError("Вставьте ссылку на видео YouTube");
+      return;
+    }
+    const submit = $("#video-submit");
+    if (submit) submit.disabled = true;
+    videoSetProgress(0, "Отправляем запрос…");
+    try {
+      const kind = state.videoDownloadKind === "audio" ? "audio" : "video";
+      const data = await api(
+        videoEndpoint(kind, videoTarget, "start"),
+        { method: "POST", body: { url: urlInput.value.trim(), confirm: true, kind } });
+      videoRenderJob(data.job, true);
+    } catch (error) {
+      if (submit) submit.disabled = false;
+      videoShowError(error.message);
+    }
+  });
+
+  viewEl.addEventListener("click", (event) => {
+    const kindBtn = event.target.closest("[data-video-kind]");
+    if (kindBtn) {
+      state.videoDownloadKind = kindBtn.getAttribute("data-video-kind") === "audio" ? "audio" : "video";
+      $$("[data-video-kind]").forEach((el) => {
+        const active = el.getAttribute("data-video-kind") === state.videoDownloadKind;
+        el.classList.toggle("active", active);
+        el.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      const note = $("#video-target-note");
+      if (note) note.textContent = state.videoDownloadKind === "audio"
+        ? "Скачаем только звук. На устройство — файл MP3, в общую библиотеку — трек в фонотеке."
+        : "Скачаем видеофайл MP4. На устройство — в офлайн-видео, в общую библиотеку — в раздел «Видео».";
+      const submit = $("#video-submit");
+      if (submit) submit.textContent = state.videoDownloadKind === "audio" ? "Скачать аудио" : "Скачать видео";
+      videoShowError("");
+      const status = $("#video-status");
+      if (status) status.classList.add("hidden");
+      return;
+    }
+    const btn = event.target.closest("[data-video-target]");
+    if (!btn) return;
+    videoTarget = btn.getAttribute("data-video-target") === "library" ? "library" : "device";
+    state.videoTarget = videoTarget;
+    $$("[data-video-target]").forEach((el) => {
+      const active = el.getAttribute("data-video-target") === videoTarget;
+      el.classList.toggle("active", active);
+      el.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    videoShowError("");
+    const status = $("#video-status");
+    if (status) status.classList.add("hidden");
+    clearTimeout(videoPollTimer);
+    videoPoll();
+  });
 
   /* --- запросы и обмен музыкой --- */
   const requestsBtn = $("#open-requests-btn");
@@ -3296,12 +5067,10 @@ const $$ = (selector) => document.querySelectorAll(selector);
   /* --- настройки / оформление (единая точка) --- */
   const settingsBtn = $("#app-settings-btn");
   if (settingsBtn) {
-    settingsBtn.addEventListener("click", () => {
-      if (androidBridge && bridgeMethod("openSettings")) {
-        try { androidBridge.openSettings(); return; } catch (error) { /* fallback below */ }
-      }
-      showAppearanceModal();
-    });
+    // Во всех версиях кнопка открывает единое окно: темы и настройки рядом.
+    // Системные настройки (сервер, скачанное, обновления) открываются уже
+    // из этого окна отдельной кнопкой.
+    settingsBtn.addEventListener("click", showAppearanceModal);
   }
   // Из офлайн-фонотеки: запросить установку скачанного трека на главный сервер.
   window.mymusicRequestAddToServer = (track) => {
@@ -3345,28 +5114,34 @@ const $$ = (selector) => document.querySelectorAll(selector);
   // Пока приложение открыто, периодически подхватываем новые треки,
   // добавленные в фонотеку на компьютере.
   if (bridgeMethod("downloadTrack")) {
-    setInterval(() => autoSyncNewTracks().catch(() => {}), 2 * 60 * 1000);
+    setInterval(() => autoSyncNewTracks().catch(() => { }), 2 * 60 * 1000);
   }
 
 
-});
-
-  // Android сообщает, что статус скачивания изменился.
-  window.mymusicDownloadsChanged = () => refreshDownloads(true);
+  // Android/десктоп сообщает, что статус скачивания изменился.
+  window.mymusicDownloadsChanged = () => {
+    const changed = refreshLocalTracks();
+    refreshDownloads(true);
+    if (changed && !state.offline && state.boot && !state.localRefreshBusy) {
+      state.localRefreshBusy = true;
+      ensureBoot(true).then(() => renderView()).catch(() => { })
+        .finally(() => { state.localRefreshBusy = false; });
+    }
+  };
 
   // Команды из уведомления и с экрана блокировки.
   window.mymusicCommand = (command, value) => {
     if (command === "play") {
-      if (audio.src) audio.play().catch(() => {});
+      if (audio.src) audio.play().catch(() => { });
       else if (state.current) playTrack(state.current, state.queueIndex);
     } else if (command === "pause") {
       audio.pause();
     } else if (command === "toggle") {
       if (!audio.paused) audio.pause();
-      else if (audio.src) audio.play().catch(() => {});
+      else if (audio.src) audio.play().catch(() => { });
       else if (state.current) playTrack(state.current, state.queueIndex);
     } else if (command === "next") {
-      nextTrack(true).catch(() => {});
+      nextTrack(true).catch(() => { });
     } else if (command === "prev") {
       prevTrack();
     } else if (command === "seek" && Number.isFinite(value)) {
@@ -3383,6 +5158,8 @@ const $$ = (selector) => document.querySelectorAll(selector);
   // Системная кнопка «Назад»: сначала закрывает полноэкранный плеер,
   // потом меню, потом возвращает на главную.
   window.mymusicHandleBack = () => {
+    const wf = document.getElementById("wave-filter-modal");
+    if (wf && !wf.classList.contains("hidden")) { hideWaveFilterModal(); return true; }
     const ap = document.getElementById("appearance-modal");
     if (ap && !ap.classList.contains("hidden")) { hideAppearanceModal(); return true; }
     const yt = document.getElementById("yt-modal");
@@ -3414,8 +5191,14 @@ const $$ = (selector) => document.querySelectorAll(selector);
   if (entryMode) showAuth(entryMode);
 
   /* --- запуск --- */
+  bindTooltips();
+  try {
+    if (bridgeMethod("isOffline")) state.offline = !!bridgeCall("isOffline");
+  } catch (error) { /* ignore */ }
+  refreshLocalTracks();
   applyAppearance();
   applyVolume(0.85);
+  const openSettingsOnBoot = /(?:[?&])appearance=1(?:&|$)/.test(location.search);
   const initial = readHash();
   if (initial) {
     state.view = initial.view;
@@ -3429,6 +5212,12 @@ const $$ = (selector) => document.querySelectorAll(selector);
       if (boot.user) cleanEntryUrl();
       if (boot.scan && boot.scan.running) startScanPolling();
       await renderView();
+      if (openSettingsOnBoot) {
+        showAppearanceModal();
+        try {
+          history.replaceState(null, "", location.pathname + location.hash);
+        } catch (error) { /* file:// или старый WebView */ }
+      }
     } catch (error) {
       if (error.authRequired) {
         viewEl.innerHTML = "";
@@ -3438,3 +5227,4 @@ const $$ = (selector) => document.querySelectorAll(selector);
       viewEl.innerHTML = `<div class="empty"><h2>Сервер не отвечает</h2><p>${esc(error.message)}</p></div>`;
     }
   })();
+})();

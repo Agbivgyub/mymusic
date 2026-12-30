@@ -8,6 +8,7 @@
     <string name="check_connection">Проверить связь</string>
     <string name="save">Сохранить</string>
     <string name="reset">Сбросить</string>
+    <string name="appearance_settings">Темы и оформление</string>
     <string name="checking">Проверяем…</string>
     <string name="server_ok">Сервер отвечает — можно сохранять.</string>
     <string name="server_ok_login">Сервер отвечает. Нужен вход в аккаунт — сохраните адрес и войдите в приложении.</string>
@@ -45,6 +46,21 @@
     <string name="bluetooth_title">Bluetooth-наушники</string>
     <string name="bluetooth_hint">Когда наушники отключаются, музыка ставится на паузу. Когда подключаются снова — продолжает играть с того же места.</string>
     <string name="bluetooth_auto">Пауза и продолжение</string>
+
+    <string name="update_title">Обновление приложения</string>
+    <string name="update_checking">Проверяем, есть ли новая версия…</string>
+    <string name="update_current">Установлено: %1$s (%2$d)</string>
+    <string name="update_available">Доступна версия %1$s. Нажмите кнопку — приложение скачает и установит её само.</string>
+    <string name="update_latest">Установлена последняя версия</string>
+    <string name="update_download">Скачать и установить</string>
+    <string name="update_check_again">Проверить обновления</string>
+    <string name="update_downloading">Скачиваем обновление…</string>
+    <string name="update_installing">Скачивание завершено. Открываем установщик Android…</string>
+    <string name="update_failed">Не удалось проверить обновление. Проверьте адрес сервера и подключение к сети.</string>
+    <string name="update_download_failed">Не удалось скачать обновление. Попробуйте ещё раз.</string>
+    <string name="update_install_settings">Разрешите установку из MyMusic в настройках Android и вернитесь сюда.</string>
+    <string name="update_install_unavailable">Установщик Android не найден.</string>
+    <string name="update_no_server">Сначала укажите адрес сервера и сохраните настройки.</string>
     <string name="downloads_count">%1$d %2$s · %3$s</string>
     <string name="clear_downloads">Удалить скачанные треки</string>
     <string name="clear_downloads_title">Удалить всё скачанное?</string>

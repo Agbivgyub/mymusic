@@ -7,8 +7,12 @@ data/*.log
 
 # Ключи и секреты
 android/mymusic.keystore
+android-avma/avma.keystore
 .env
 *.env
+
+# Сборка AVMA
+android-avma/build/
 
 # Системные файлы
 .DS_Store

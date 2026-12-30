@@ -7,13 +7,17 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -22,15 +26,24 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /** Экран с адресом сервера и управлением скачанными треками. */
 public class SettingsActivity extends Activity {
 
     private static final int REQ_STORAGE = 2001;
+    private static final int REQ_INSTALL_PACKAGES = 2002;
 
     private EditText urlInput;
     private TextView status;
@@ -44,10 +57,20 @@ public class SettingsActivity extends Activity {
     private Switch bluetoothSwitch;
     private TextView batteryStatus;
     private Button batteryButton;
+    private TextView updateInfo;
+    private TextView updateStatus;
+    private Button updateButton;
+    private int installedVersionCode;
+    private String installedVersionName;
+    private int latestVersionCode;
+    private String latestVersionName = "";
+    private boolean updateBusy;
+    private boolean awaitingInstallPermission;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyTheme();
         setContentView(R.layout.activity_settings);
 
         urlInput = findViewById(R.id.url_input);
@@ -62,6 +85,21 @@ public class SettingsActivity extends Activity {
         bluetoothSwitch = findViewById(R.id.bluetooth_auto);
         batteryStatus = findViewById(R.id.battery_status);
         batteryButton = findViewById(R.id.battery);
+        updateInfo = findViewById(R.id.update_info);
+        updateStatus = findViewById(R.id.update_status);
+        updateButton = findViewById(R.id.update_button);
+
+        installedVersionName = currentVersionName();
+        installedVersionCode = currentVersionCode();
+        updateInfo.setText(getString(R.string.update_current,
+                installedVersionName, installedVersionCode));
+        updateButton.setOnClickListener(view -> {
+            if (latestVersionCode > installedVersionCode) {
+                startUpdate();
+            } else {
+                checkForUpdate(false);
+            }
+        });
 
         urlInput.setText(Prefs.serverUrl(this));
         urlInput.setSelection(urlInput.getText().length());
@@ -73,6 +111,11 @@ public class SettingsActivity extends Activity {
             setStatus("", false);
         });
         findViewById(R.id.save).setOnClickListener(view -> save());
+        findViewById(R.id.appearance_settings).setOnClickListener(view -> {
+            // MainActivity покажет окно тем и оформления.
+            setResult(RESULT_FIRST_USER);
+            finish();
+        });
         checkButton.setOnClickListener(view -> checkConnection());
         clearDownloadsButton.setOnClickListener(view -> confirmClearDownloads());
         storageButton.setOnClickListener(view -> requestStorageAccess());
@@ -92,6 +135,79 @@ public class SettingsActivity extends Activity {
             }
             return false;
         });
+
+        // Проверяем обновление сразу при открытии настроек: это один
+        // небольшой запрос к уже указанному серверу.
+        checkForUpdate(true);
+        applyAccent();
+    }
+
+    /** Красит нативный экран теми же цветами, что выбраны в плеере. */
+    private void applyTheme() {
+        String theme = Prefs.appearanceTheme(this);
+        if ("ocean".equals(theme)) {
+            setTheme(R.style.AppTheme_Ocean);
+        } else if ("violet".equals(theme)) {
+            setTheme(R.style.AppTheme_Violet);
+        } else if ("light".equals(theme)) {
+            setTheme(R.style.AppTheme_Light);
+        } else {
+            setTheme(R.style.AppTheme);
+        }
+    }
+
+    /**
+     * Цвет темы уже подставлен через атрибуты, но пользователь мог выбрать
+     * свой акцент. Красим акцентные кнопки и переключатель вручную.
+     */
+    private void applyAccent() {
+        int accent = resolveThemeColor(R.attr.mmAccent, Color.parseColor("#ffdd55"));
+        int ink = resolveThemeColor(R.attr.mmOnAccent, Color.parseColor("#17130a"));
+        String custom = Prefs.appearanceAccent(this);
+        if (custom.matches("#[0-9a-fA-F]{6}")) {
+            try {
+                accent = Color.parseColor(custom);
+                ink = textOn(accent);
+            } catch (IllegalArgumentException ignored) {
+                // Некорректный цвет в настройках — остаёмся на цвете темы.
+            }
+        }
+
+        tintAccentButton(R.id.save, accent, ink);
+        tintAccentButton(R.id.update_button, accent, ink);
+        if (bluetoothSwitch != null) {
+            bluetoothSwitch.setThumbTintList(ColorStateList.valueOf(accent));
+            bluetoothSwitch.setTrackTintList(ColorStateList.valueOf(
+                    (accent & 0x00ffffff) | 0x55000000));
+        }
+        if (urlInput != null) {
+            urlInput.setHighlightColor((accent & 0x00ffffff) | 0x44000000);
+        }
+    }
+
+    private void tintAccentButton(int id, int accent, int ink) {
+        Button button = findViewById(id);
+        if (button == null) {
+            return;
+        }
+        button.setBackgroundTintList(ColorStateList.valueOf(accent));
+        button.setTextColor(ink);
+    }
+
+    private int resolveThemeColor(int attr, int fallback) {
+        TypedValue value = new TypedValue();
+        if (getTheme().resolveAttribute(attr, value, true)) {
+            return value.data;
+        }
+        return fallback;
+    }
+
+    /** Тёмный или светлый текст поверх акцентного цвета. */
+    private static int textOn(int color) {
+        double luminance = (0.299 * Color.red(color)
+                + 0.587 * Color.green(color)
+                + 0.114 * Color.blue(color)) / 255.0;
+        return luminance >= 0.6 ? Color.parseColor("#17130a") : Color.parseColor("#f8f8fb");
     }
 
     @Override
@@ -103,6 +219,11 @@ public class SettingsActivity extends Activity {
         }
         updateDownloads();
         updateBatteryStatus();
+        // Вернулись из системного окна «Установка неизвестных приложений».
+        if (awaitingInstallPermission && canInstallPackages()) {
+            awaitingInstallPermission = false;
+            startUpdate();
+        }
     }
 
     private void reloadStorage() {
@@ -353,6 +474,240 @@ public class SettingsActivity extends Activity {
                 }
             });
         }, "mymusic-check").start();
+    }
+
+    private int currentVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= 28) {
+                return (int) info.getLongVersionCode();
+            }
+            return info.versionCode;
+        } catch (PackageManager.NameNotFoundException error) {
+            return 0;
+        }
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName == null ? "?" : info.versionName;
+        } catch (PackageManager.NameNotFoundException error) {
+            return "?";
+        }
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < 26
+                || getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** Спрашивает у сервера /api/app/version, не вышла ли новая сборка. */
+    private void checkForUpdate(boolean quiet) {
+        if (updateBusy) {
+            return;
+        }
+        updateBusy = true;
+        updateInfo.setText(R.string.update_checking);
+        if (!quiet) {
+            updateButton.setEnabled(false);
+        }
+        final String base = Prefs.normalize(Prefs.serverUrl(this));
+
+        new Thread(() -> {
+            JSONObject meta = null;
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(
+                        base + "/api/app/version").openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(8000);
+                connection.setRequestProperty("Accept", "application/json");
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    meta = new JSONObject(readText(connection.getInputStream()));
+                }
+            } catch (Exception error) {
+                meta = null;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+
+            final JSONObject result = meta;
+            runOnUiThread(() -> {
+                updateBusy = false;
+                if (isFinishing()) {
+                    return;
+                }
+                if (result == null) {
+                    updateInfo.setText(R.string.update_failed);
+                    updateButton.setText(R.string.update_check_again);
+                    updateButton.setEnabled(true);
+                    setUpdateStatus(getString(R.string.update_failed), true);
+                    return;
+                }
+                latestVersionCode = result.optInt("versionCode", 0);
+                latestVersionName = result.optString("versionName", "");
+                if (latestVersionCode > installedVersionCode) {
+                    updateInfo.setText(getString(R.string.update_available,
+                            latestVersionName));
+                    updateButton.setText(R.string.update_download);
+                    updateButton.setEnabled(true);
+                    String notes = result.optString("notes", "").trim();
+                    setUpdateStatus(notes, false);
+                } else {
+                    updateInfo.setText(getString(R.string.update_current,
+                            installedVersionName, installedVersionCode));
+                    updateButton.setText(R.string.update_check_again);
+                    updateButton.setEnabled(true);
+                    setUpdateStatus("", false);
+                }
+            });
+        }, "mymusic-update-check").start();
+    }
+
+    /** Скачивает APK и открывает системный установщик. */
+    private void startUpdate() {
+        if (latestVersionCode <= installedVersionCode) {
+            checkForUpdate(false);
+            return;
+        }
+        if (!canInstallPackages()) {
+            awaitingInstallPermission = true;
+            setUpdateStatus(getString(R.string.update_install_settings), true);
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception error) {
+                try {
+                    startActivity(new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES));
+                } catch (Exception ignored) {
+                    awaitingInstallPermission = false;
+                    setUpdateStatus(getString(R.string.update_install_settings), true);
+                }
+            }
+            return;
+        }
+        downloadUpdate();
+    }
+
+    private void downloadUpdate() {
+        if (updateBusy) {
+            return;
+        }
+        updateBusy = true;
+        updateButton.setEnabled(false);
+        updateButton.setText(R.string.update_downloading);
+        updateInfo.setText(R.string.update_downloading);
+        setUpdateStatus("", false);
+        final String base = Prefs.normalize(Prefs.serverUrl(this));
+        final File target = UpdateProvider.apkFile(this);
+
+        new Thread(() -> {
+            boolean ok = false;
+            HttpURLConnection connection = null;
+            try {
+                File parent = target.getParentFile();
+                if (parent != null) {
+                    parent.mkdirs();
+                }
+                // Старый файл мог остаться от прошлой попытки.
+                if (target.exists() && !target.delete()) {
+                    target.deleteOnExit();
+                }
+                connection = (HttpURLConnection) new URL(
+                        base + "/api/app/apk").openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(7000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("Accept", "application/vnd.android.package-archive");
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    try (InputStream input = connection.getInputStream();
+                         FileOutputStream output = new FileOutputStream(target)) {
+                        byte[] buffer = new byte[16384];
+                        int read;
+                        long total = 0;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                            total += read;
+                        }
+                        ok = total > 0;
+                    }
+                }
+            } catch (Exception error) {
+                ok = false;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+
+            final boolean done = ok;
+            runOnUiThread(() -> {
+                updateBusy = false;
+                if (isFinishing()) {
+                    return;
+                }
+                if (!done) {
+                    updateInfo.setText(R.string.update_download_failed);
+                    updateButton.setText(R.string.update_download);
+                    updateButton.setEnabled(true);
+                    setUpdateStatus(getString(R.string.update_download_failed), true);
+                    return;
+                }
+                updateInfo.setText(R.string.update_installing);
+                updateButton.setText(R.string.update_download);
+                updateButton.setEnabled(true);
+                setUpdateStatus(getString(R.string.update_installing), false);
+                installApk(target);
+            });
+        }, "mymusic-update-download").start();
+    }
+
+    private void installApk(File apk) {
+        if (!apk.isFile()) {
+            setUpdateStatus(getString(R.string.update_download_failed), true);
+            return;
+        }
+        Uri uri = UpdateProvider.apkUri();
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            // Некоторые установщики требуют явного разрешения на content://.
+            for (ResolveInfo info : getPackageManager().queryIntentActivities(intent, 0)) {
+                grantUriPermission(info.activityInfo.packageName, uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            startActivity(intent);
+        } catch (Exception error) {
+            setUpdateStatus(getString(R.string.update_install_unavailable), true);
+        }
+    }
+
+    private static String readText(InputStream input) throws IOException {
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(input, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line);
+            }
+        }
+        return text.toString();
+    }
+
+    private void setUpdateStatus(String text, boolean error) {
+        updateStatus.setText(text);
+        updateStatus.setTextColor(Color.parseColor(error ? "#ff8a8a" : "#8f8fa3"));
+        updateStatus.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void setStatus(String text, boolean error) {

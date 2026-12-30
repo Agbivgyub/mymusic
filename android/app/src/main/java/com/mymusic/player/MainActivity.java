@@ -176,6 +176,7 @@ public class MainActivity extends Activity {
         requestStoragePermission();
         registerAudioRouteCallback();
         offlineStore = OfflineStore.get(this);
+        ensureLocalServer();
         downloader = OfflineDownloader.get(this);
         downloader.setListener(this::onDownloadsChanged);
         // Индексация Music/MyMusic и перенос старых загрузок — в фоне.
@@ -207,6 +208,7 @@ public class MainActivity extends Activity {
 
     /** Вызывается после фонового сканирования Music/MyMusic. */
     private void onStorageReady() {
+        ensureLocalServer();
         updateOfflineButton();
         if (webView != null) {
             webView.evaluateJavascript(
@@ -214,11 +216,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureLocalServer() {
+        try {
+            if (offlineServer == null) {
+                offlineServer = new OfflineServer(this, offlineStore);
+            }
+            offlineBaseUrl = offlineServer.start();
+        } catch (Exception ignored) {
+            // Локальный сервер нужен только для подмешивания файлов в онлайн.
+        }
+    }
+
     private void updateOfflineButton() {
         if (offlineButton == null) {
             return;
         }
-        int count = offlineStore.doneCount();
+        int count = offlineStore.doneCount() + offlineStore.videoCount();
         offlineButton.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
         offlineButton.setText(getString(R.string.listen_downloaded, count));
     }
@@ -418,15 +431,12 @@ public class MainActivity extends Activity {
         if (offlinePage) {
             return false;
         }
-        if (offlineStore == null || offlineStore.doneCount() == 0) {
+        if (offlineStore == null
+                || offlineStore.doneCount() + offlineStore.videoCount() == 0) {
             return false;
         }
-        try {
-            if (offlineServer == null) {
-                offlineServer = new OfflineServer(this, offlineStore);
-            }
-            offlineBaseUrl = offlineServer.start();
-        } catch (Exception error) {
+        ensureLocalServer();
+        if (offlineBaseUrl == null) {
             return false;
         }
         offlinePage = true;
@@ -519,6 +529,11 @@ public class MainActivity extends Activity {
                 filePathCallback.onReceiveValue(results);
                 filePathCallback = null;
             }
+            return;
+        }
+        if (requestCode == REQ_SETTINGS && resultCode == RESULT_FIRST_USER) {
+            // Из нативного экрана настроек вернулись к темам.
+            openAppearanceSettings();
             return;
         }
         if (requestCode == REQ_SETTINGS && resultCode == RESULT_OK) {
@@ -673,6 +688,8 @@ public class MainActivity extends Activity {
             offlinePage = false;
         }
         offlineStore = OfflineStore.get(this);
+        offlineBaseUrl = null;
+        ensureLocalServer();
         downloader = OfflineDownloader.get(this);
         downloader.setListener(this::onDownloadsChanged);
         offlineStore.warmUp(this, () -> runOnUiThread(this::onStorageReady));
@@ -779,6 +796,18 @@ public class MainActivity extends Activity {
             runOnUiThread(MainActivity.this::openAppearanceSettings);
         }
 
+        /** Тема и акцент из плеера — чтобы нативные настройки были того же цвета. */
+        @JavascriptInterface
+        public void setAppearance(String theme, String accent) {
+            Prefs.setAppearance(MainActivity.this, theme, accent);
+        }
+
+        /** Системные настройки: сервер, скачанное, Bluetooth, обновления. */
+        @JavascriptInterface
+        public void openNativeSettings() {
+            runOnUiThread(MainActivity.this::openSettings);
+        }
+
         @JavascriptInterface
         public void openOnline() {
             runOnUiThread(MainActivity.this::loadServer);
@@ -800,7 +829,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean hasDownloads() {
-            return offlineStore != null && offlineStore.doneCount() > 0;
+            return offlineStore != null
+                    && offlineStore.doneCount() + offlineStore.videoCount() > 0;
         }
 
         /**
@@ -859,6 +889,23 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void downloadVideo(String json) {
+            try {
+                JSONObject video = new JSONObject(json);
+                runOnUiThread(() -> downloader.downloadVideo(video));
+            } catch (Exception ignored) {
+                // Некорректные данные из интерфейса — просто пропускаем.
+            }
+        }
+
+        @JavascriptInterface
+        public void removeVideoDownload(long id) {
+            if (downloader != null) {
+                downloader.removeVideo(id);
+            }
+        }
+
+        @JavascriptInterface
         public void removeAllDownloads() {
             if (downloader != null) {
                 downloader.removeAll();
@@ -889,6 +936,60 @@ public class MainActivity extends Activity {
         public void setOfflineLiked(long id, boolean liked) {
             // Обновление локального офлайн-хранилища из онлайн-режима (не dirty).
             if (offlineStore != null) offlineStore.setLiked(id, liked, false);
+        }
+
+        @JavascriptInterface
+        public void setOfflineDisliked(long id, boolean disliked) {
+            if (offlineStore != null) offlineStore.setDisliked(id, disliked, false);
+        }
+
+        @JavascriptInterface
+        public String getDislikedDirty() {
+            return offlineStore == null ? "[]" : offlineStore.dislikedDirtyJson();
+        }
+
+        @JavascriptInterface
+        public void clearDislikedDirty(String idsJson) {
+            if (offlineStore != null) offlineStore.clearDislikedDirty(idsJson);
+        }
+
+        @JavascriptInterface
+        public String getOfflineDislikedIds() {
+            return offlineStore == null ? "[]" : offlineStore.dislikedIdsJson();
+        }
+
+        @JavascriptInterface
+        public void applyServerDislikedIds(String idsJson) {
+            if (offlineStore != null) offlineStore.applyServerDislikedIds(idsJson);
+        }
+
+        @JavascriptInterface
+        public String getLocalTracks() {
+            ensureLocalServer();
+            return offlineStore == null || offlineBaseUrl == null ? "[]"
+                    : offlineStore.localTracksJson(offlineBaseUrl);
+        }
+
+        @JavascriptInterface
+        public void setLocalLiked(long id, boolean liked) {
+            if (offlineStore != null) offlineStore.setLiked(id, liked, false);
+        }
+
+        @JavascriptInterface
+        public void setLocalDisliked(long id, boolean disliked) {
+            if (offlineStore != null) offlineStore.setDisliked(id, disliked, false);
+        }
+
+        @JavascriptInterface
+        public void recordLocalPlay(long id, boolean finish, boolean completed) {
+            if (offlineStore == null) return;
+            if (finish) offlineStore.finishPlay(id, completed);
+            else offlineStore.recordPlay(id);
+        }
+
+        @JavascriptInterface
+        public void recordLocalSkip(long id) {
+            if (offlineStore != null) offlineStore.recordSkip(id);
         }
 
         @JavascriptInterface
@@ -954,7 +1055,7 @@ public class MainActivity extends Activity {
             try {
                 org.json.JSONObject track = new org.json.JSONObject(json == null ? "{}" : json);
                 long id = track.optLong("id", track.optLong("track_id", 0));
-                if (id <= 0) return false;
+                if (id == 0) return false;
                 String base = serverUrl == null ? "" : serverUrl;
                 while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
                 if (base.isEmpty()) return false;

@@ -74,6 +74,35 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fix_metadata(args: argparse.Namespace) -> int:
+    config.ensure_dirs()
+    db.init()
+    from . import metadata
+
+    conn = db.connect()
+    try:
+        changes = metadata.apply_fixes(
+            conn,
+            use_online=bool(args.online),
+            apply=bool(args.apply),
+            limit=args.limit,
+        )
+    finally:
+        conn.close()
+    if not changes:
+        print("Подозрительных треков не найдено.")
+        return 0
+    verb = "Исправлено" if args.apply else "Найдено"
+    print(f"{verb}: {len(changes)}")
+    for c in changes:
+        print(f"- #{c['id']}: {c['old_artist']} / {c['old_title']}  ->  {c['artist']} / {c['title']}")
+    if not args.apply:
+        print("Это предварительный просмотр. Добавьте --apply для применения.")
+    if args.online and not args.apply:
+        print("Проверка через интернет была включена (--online).")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     config.ensure_dirs()
     db.init()
@@ -134,6 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stats = sub.add_parser("stats", help="показать статистику библиотеки")
     p_stats.set_defaults(func=cmd_stats)
+
+    p_fix = sub.add_parser("fix-metadata", help="найти/исправить исполнителя и название")
+    p_fix.add_argument("--apply", action="store_true", help="применить изменения в базе")
+    p_fix.add_argument("--online", action="store_true", help="проверять спорные случаи через интернет (iTunes Search)")
+    p_fix.add_argument("--limit", type=int, default=None, help="ограничить число изменений")
+    p_fix.set_defaults(func=cmd_fix_metadata)
 
     p_desktop = sub.add_parser(
         "desktop",

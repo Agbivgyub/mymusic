@@ -132,6 +132,33 @@ def _dummy_hash() -> str:
         return _DUMMY_HASH
 
 
+# Простые слова латиницей: такой пароль легко продиктовать по телефону
+# пожилому человеку и легко набрать на клавиатуре телефона.
+PASSWORD_WORDS = (
+    "kot", "dom", "les", "more", "reka", "zima", "leto", "vesna", "osen",
+    "solnce", "luna", "zvezda", "muzyka", "pesnya", "gitara", "roza",
+    "list", "sneg", "dozhd", "veter", "gora", "pole", "sad", "med", "chai",
+    "kofe", "tort", "oblako", "bereza", "rybka",
+)
+
+
+def generate_password() -> str:
+    """Пароль вида ``kofe-4821``: не короче 8 символов и без сложных знаков."""
+    word = secrets.choice(PASSWORD_WORDS)
+    digits = secrets.randbelow(9000) + 1000
+    return f"{word}-{digits}"
+
+
+def set_password(conn: sqlite3.Connection, user_id: int, password: Any) -> str:
+    """Задаёт новый пароль пользователю и возвращает его в открытом виде."""
+    password = validate_password(password)
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (hash_password(password), int(user_id)),
+    )
+    return password
+
+
 # --- пользователи ----------------------------------------------------------
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:

@@ -1,16 +1,97 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Базовая тёмная тема. Нативный экран настроек берёт цвета из этих
+         атрибутов, поэтому вместе с темой плеера меняется и он. -->
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/bg</item>
-        <item name="android:colorBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:windowBackground">@color/mm_bg</item>
+        <item name="android:colorBackground">@color/mm_bg</item>
+        <item name="android:statusBarColor">@color/mm_bg</item>
+        <item name="android:navigationBarColor">@color/mm_bg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:colorAccent">@color/accent</item>
-        <item name="android:colorControlActivated">@color/accent</item>
-        <item name="android:textColorPrimary">@color/text</item>
-        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:colorAccent">@color/mm_accent</item>
+        <item name="android:colorControlActivated">@color/mm_accent</item>
+        <item name="android:textColorPrimary">@color/mm_text</item>
+        <item name="android:textColorSecondary">@color/mm_muted</item>
         <item name="android:fontFamily">sans</item>
+
+        <item name="mmBg">@color/mm_bg</item>
+        <item name="mmPanel">@color/mm_panel</item>
+        <item name="mmLine">@color/mm_line</item>
+        <item name="mmText">@color/mm_text</item>
+        <item name="mmMuted">@color/mm_muted</item>
+        <item name="mmMuted2">@color/mm_muted_2</item>
+        <item name="mmAccent">@color/mm_accent</item>
+        <item name="mmOnAccent">@color/mm_on_accent</item>
+        <item name="mmDanger">@color/mm_danger</item>
+        <item name="mmInput">@color/mm_input</item>
+    </style>
+
+    <style name="AppTheme.Ocean">
+        <item name="android:windowBackground">@color/mm_bg_ocean</item>
+        <item name="android:colorBackground">@color/mm_bg_ocean</item>
+        <item name="android:statusBarColor">@color/mm_bg_ocean</item>
+        <item name="android:navigationBarColor">@color/mm_bg_ocean</item>
+        <item name="android:colorAccent">@color/mm_accent_ocean</item>
+        <item name="android:colorControlActivated">@color/mm_accent_ocean</item>
+        <item name="android:textColorPrimary">@color/mm_text_ocean</item>
+        <item name="android:textColorSecondary">@color/mm_muted_ocean</item>
+
+        <item name="mmBg">@color/mm_bg_ocean</item>
+        <item name="mmPanel">@color/mm_panel_ocean</item>
+        <item name="mmLine">@color/mm_line_ocean</item>
+        <item name="mmText">@color/mm_text_ocean</item>
+        <item name="mmMuted">@color/mm_muted_ocean</item>
+        <item name="mmMuted2">@color/mm_muted_2_ocean</item>
+        <item name="mmAccent">@color/mm_accent_ocean</item>
+        <item name="mmOnAccent">@color/mm_on_accent_ocean</item>
+        <item name="mmDanger">@color/mm_danger_ocean</item>
+        <item name="mmInput">@color/mm_input_ocean</item>
+    </style>
+
+    <style name="AppTheme.Violet">
+        <item name="android:windowBackground">@color/mm_bg_violet</item>
+        <item name="android:colorBackground">@color/mm_bg_violet</item>
+        <item name="android:statusBarColor">@color/mm_bg_violet</item>
+        <item name="android:navigationBarColor">@color/mm_bg_violet</item>
+        <item name="android:colorAccent">@color/mm_accent_violet</item>
+        <item name="android:colorControlActivated">@color/mm_accent_violet</item>
+        <item name="android:textColorPrimary">@color/mm_text_violet</item>
+        <item name="android:textColorSecondary">@color/mm_muted_violet</item>
+
+        <item name="mmBg">@color/mm_bg_violet</item>
+        <item name="mmPanel">@color/mm_panel_violet</item>
+        <item name="mmLine">@color/mm_line_violet</item>
+        <item name="mmText">@color/mm_text_violet</item>
+        <item name="mmMuted">@color/mm_muted_violet</item>
+        <item name="mmMuted2">@color/mm_muted_2_violet</item>
+        <item name="mmAccent">@color/mm_accent_violet</item>
+        <item name="mmOnAccent">@color/mm_on_accent_violet</item>
+        <item name="mmDanger">@color/mm_danger_violet</item>
+        <item name="mmInput">@color/mm_input_violet</item>
+    </style>
+
+    <style name="AppTheme.Light">
+        <item name="android:windowBackground">@color/mm_bg_light</item>
+        <item name="android:colorBackground">@color/mm_bg_light</item>
+        <item name="android:statusBarColor">@color/mm_bg_light</item>
+        <item name="android:navigationBarColor">@color/mm_bg_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/mm_accent_light</item>
+        <item name="android:colorControlActivated">@color/mm_accent_light</item>
+        <item name="android:textColorPrimary">@color/mm_text_light</item>
+        <item name="android:textColorSecondary">@color/mm_muted_light</item>
+
+        <item name="mmBg">@color/mm_bg_light</item>
+        <item name="mmPanel">@color/mm_panel_light</item>
+        <item name="mmLine">@color/mm_line_light</item>
+        <item name="mmText">@color/mm_text_light</item>
+        <item name="mmMuted">@color/mm_muted_light</item>
+        <item name="mmMuted2">@color/mm_muted_2_light</item>
+        <item name="mmAccent">@color/mm_accent_light</item>
+        <item name="mmOnAccent">@color/mm_on_accent_light</item>
+        <item name="mmDanger">@color/mm_danger_light</item>
+        <item name="mmInput">@color/mm_input_light</item>
     </style>
 </resources>

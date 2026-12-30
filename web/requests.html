@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a0e">
 <title>MyMusic — запросы</title>
+<script src="/settings-theme.js"></script>
 <style>
   :root{
     --bg:#0a0a0e; --bg-soft:#101016; --panel:#14141c; --panel-hover:#1c1c26;
@@ -168,6 +169,68 @@
     border:1px dashed var(--line);border-radius:14px;background:var(--bg-soft)}
   .empty b{display:block;color:var(--text);font-size:14px;margin-bottom:3px}
 
+  /* пользователи и пароли */
+  .users-grid{display:flex;flex-direction:column;gap:10px}
+  .user-card{background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--radius);padding:15px}
+  .user-top{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+  .user-avatar{width:42px;height:42px;border-radius:50%;flex:0 0 42px;
+    display:grid;place-items:center;font-weight:800;font-size:17px;
+    background:var(--accent-bg);color:var(--accent);border:1px solid var(--line)}
+  .user-main{min-width:0;flex:1}
+  .user-login{font-size:19px;font-weight:800;line-height:1.25;
+    word-break:break-word;user-select:all}
+  .user-name{font-size:13px;color:var(--muted);margin-top:2px}
+  .user-meta{font-size:11.5px;color:var(--muted-2);margin-top:5px;line-height:1.45}
+  .user-tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .credential{margin-top:12px;padding:12px 14px;border-radius:12px;
+    border:1px solid var(--accent);background:var(--accent-bg)}
+  .credential .label{font-size:11.5px;color:var(--muted);margin-bottom:4px}
+  .credential .pw{font:800 22px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--accent);word-break:break-all;user-select:all}
+  .credential .hint{margin:6px 0 0;font-size:11.5px;color:var(--muted);line-height:1.45}
+  .badge-admin{display:inline-block;padding:2px 7px;border-radius:999px;
+    font-size:10px;font-weight:700;color:var(--accent);
+    background:var(--accent-bg);border:1px solid var(--line);margin-left:6px;
+    vertical-align:middle}
+  .priority-summary{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .priority-summary .ps-item{padding:3px 8px;border-radius:999px;
+    background:var(--bg-soft);border:1px solid var(--line);font-size:11px;
+    color:var(--muted);white-space:nowrap}
+  .priority-summary .ps-item b{color:var(--text);font-weight:700}
+  .priority-box{margin-top:12px;padding:12px;border:1px solid var(--line);
+    border-radius:12px;background:var(--bg-soft)}
+  .priority-head{display:flex;gap:10px;justify-content:space-between;
+    align-items:flex-start;flex-wrap:wrap;margin-bottom:10px}
+  .priority-head > div:first-child{min-width:0;flex:1 1 260px}
+  .priority-head .hint{margin:4px 0 0;font-size:11.5px;color:var(--muted);
+    line-height:1.45}
+  .priority-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .priority-list{display:flex;flex-direction:column;gap:6px}
+  .priority-row{display:flex;gap:10px;align-items:center;
+    justify-content:space-between;padding:8px 10px;border:1px solid var(--line);
+    border-radius:10px;background:var(--panel)}
+  .priority-main{min-width:0;flex:1}
+  .priority-main b{display:block;font-size:12.5px;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .priority-main > span{display:block;font-size:11.5px;color:var(--muted);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+  .priority-signals{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+  .p-signal{font-size:10.5px;color:var(--muted);background:rgba(127,127,127,.12);
+    padding:2px 6px;border-radius:5px;white-space:nowrap}
+  .p-signal.like{color:var(--danger);background:rgba(255,107,129,.12)}
+  .p-signal.dislike{color:#b9b9c6;background:rgba(151,151,166,.12)}
+  .priority-values{flex:0 0 auto;text-align:right;min-width:70px}
+  .priority-weight{display:block;font-size:16px;font-weight:800;
+    font-variant-numeric:tabular-nums;color:var(--text)}
+  .priority-weight small{display:block;font-size:10px;font-weight:600;
+    color:var(--muted-2)}
+  .priority-weight.prio-up{color:var(--ok)}
+  .priority-weight.prio-down{color:#ff9caa}
+  .priority-rep{display:block;font-size:10.5px;color:var(--muted);
+    margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .priority-more{margin-top:10px}
+
   /* загрузка файла */
   .file-drop{display:flex;align-items:center;gap:12px;padding:14px;
     border:1.5px dashed var(--line);border-radius:12px;background:var(--bg-soft);
@@ -269,6 +332,7 @@
     <button class="tab" data-tab="outgoing">Исходящие</button>
     <button class="tab" data-tab="send">Отправить</button>
     <button class="tab" data-tab="server">На сервер</button>
+    <button class="tab hidden" data-tab="users" id="tab-users">Пользователи</button>
   </nav>
 
   <!-- ВХОДЯЩИЕ -->
@@ -373,6 +437,26 @@
     <div id="admin-box" class="hidden">
       <h2 style="font-size:15px;margin:20px 0 10px">Администратор: заявки на сервер</h2>
       <div id="lib-admin"></div>
+    </div>
+  </section>
+
+  <!-- ПОЛЬЗОВАТЕЛИ (только администратор) -->
+  <section class="panel" data-panel="users">
+    <div class="card">
+      <h2>Пользователи и пароли</h2>
+      <p class="hint">Здесь видно имя для входа. Пароль посмотреть нельзя — в базе
+        хранится только его необратимый хеш. Если человек забыл пароль, нажмите
+        «Новый пароль»: MyMusic создаст простой пароль и покажет его один раз.
+        Скопируйте его и передайте лично.</p>
+      <p class="hint">Как войти: откройте MyMusic → «Войти в аккаунт» → введите
+        имя и пароль. Если человек уже вошёл на телефоне, повторять вход не нужно.</p>
+      <p class="hint">В карточке пользователя видно, сколько треков уже влияет на
+        его «Волну» (лайки, дизлайки, прослушивания, скипы) и средний вес приоритета.
+        Кнопка «Приоритеты треков» показывает веса по каждому треку: от ×0.15
+        (реже в волне) до ×1.50 (чаще), с учётом уверенности по числу прослушиваний.</p>
+    </div>
+    <div id="admin-users-list" class="users-grid">
+      <div class="skeleton"></div>
     </div>
   </section>
 </main>

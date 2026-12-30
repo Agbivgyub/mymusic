@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Цвета интерфейса, которые меняются вместе с темой MyMusic. -->
+    <attr name="mmBg" format="color" />
+    <attr name="mmPanel" format="color" />
+    <attr name="mmLine" format="color" />
+    <attr name="mmText" format="color" />
+    <attr name="mmMuted" format="color" />
+    <attr name="mmMuted2" format="color" />
+    <attr name="mmAccent" format="color" />
+    <attr name="mmOnAccent" format="color" />
+    <attr name="mmDanger" format="color" />
+    <attr name="mmInput" format="color" />
+</resources>

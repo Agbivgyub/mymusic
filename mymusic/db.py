@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS user_likes (
 
 CREATE INDEX IF NOT EXISTS idx_user_likes_track ON user_likes(track_id);
 
+CREATE TABLE IF NOT EXISTS user_dislikes (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id   INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (user_id, track_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_dislikes_track ON user_dislikes(track_id);
+
 CREATE TABLE IF NOT EXISTS user_plays (
     id        INTEGER PRIMARY KEY,
     user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -168,6 +177,24 @@ CREATE TABLE IF NOT EXISTS library_requests (
 
 CREATE INDEX IF NOT EXISTS idx_libreq_status ON library_requests(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_libreq_user ON library_requests(user_id, created_at);
+
+-- --- видео ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS videos (
+    id          INTEGER PRIMARY KEY,
+    path        TEXT NOT NULL UNIQUE,
+    title       TEXT NOT NULL,
+    channel     TEXT NOT NULL DEFAULT '',
+    source_url  TEXT NOT NULL DEFAULT '',
+    duration    REAL NOT NULL DEFAULT 0,
+    size        INTEGER NOT NULL DEFAULT 0,
+    mtime       REAL NOT NULL DEFAULT 0,
+    thumbnail   TEXT NOT NULL DEFAULT '',
+    added_at    REAL NOT NULL DEFAULT 0,
+    play_count  INTEGER NOT NULL DEFAULT 0,
+    last_played REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_videos_added ON videos(added_at DESC);
 """
 
 TRACK_FIELDS = [
@@ -182,7 +209,8 @@ PUBLIC_FIELDS = [
     "id", "title", "artist", "album", "album_artist", "genre", "year",
     "track_no", "disc_no", "duration", "bpm", "energy", "danceability",
     "valence", "brightness", "loudness", "key_index", "key_mode",
-    "cover", "added_at", "play_count", "last_played", "liked",
+    "cover", "added_at", "play_count", "completed_plays", "last_played",
+    "skip_count", "liked", "disliked",
 ]
 
 
@@ -227,14 +255,20 @@ def user_rows(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
         """
         SELECT t.*,
                CASE WHEN ul.track_id IS NULL THEN 0 ELSE 1 END AS liked,
+               CASE WHEN ud.track_id IS NULL THEN 0 ELSE 1 END AS disliked,
                COALESCE(up.play_count, 0) AS play_count,
+               COALESCE(up.completed_plays, 0) AS completed_plays,
                up.last_played AS last_played,
                COALESCE(us.skip_count, 0) AS skip_count
         FROM tracks t
         LEFT JOIN user_likes ul
                ON ul.track_id = t.id AND ul.user_id = ?
+        LEFT JOIN user_dislikes ud
+               ON ud.track_id = t.id AND ud.user_id = ?
         LEFT JOIN (
-            SELECT track_id, COUNT(*) AS play_count, MAX(ts) AS last_played
+            SELECT track_id, COUNT(*) AS play_count,
+                   SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS completed_plays,
+                   MAX(ts) AS last_played
             FROM user_plays WHERE user_id = ? GROUP BY track_id
         ) up ON up.track_id = t.id
         LEFT JOIN (
@@ -243,7 +277,38 @@ def user_rows(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
         ) us ON us.track_id = t.id
         ORDER BY t.artist, t.album, t.track_no
         """,
-        (int(user_id), int(user_id), int(user_id)),
+        (int(user_id), int(user_id), int(user_id), int(user_id)),
+    ).fetchall()
+    return [_row_dict(row) for row in rows if row is not None]
+
+
+def user_priority_rows(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
+    """Лёгкие строки для расчёта весов приоритета без аудио-признаков."""
+    rows = conn.execute(
+        """
+        SELECT t.id, t.title, t.artist, t.album, t.track_no,
+               CASE WHEN ul.track_id IS NULL THEN 0 ELSE 1 END AS liked,
+               CASE WHEN ud.track_id IS NULL THEN 0 ELSE 1 END AS disliked,
+               COALESCE(up.play_count, 0) AS play_count,
+               COALESCE(up.completed_plays, 0) AS completed_plays,
+               COALESCE(us.skip_count, 0) AS skip_count
+        FROM tracks t
+        LEFT JOIN user_likes ul
+               ON ul.track_id = t.id AND ul.user_id = ?
+        LEFT JOIN user_dislikes ud
+               ON ud.track_id = t.id AND ud.user_id = ?
+        LEFT JOIN (
+            SELECT track_id, COUNT(*) AS play_count,
+                   SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS completed_plays
+            FROM user_plays WHERE user_id = ? GROUP BY track_id
+        ) up ON up.track_id = t.id
+        LEFT JOIN (
+            SELECT track_id, COUNT(*) AS skip_count
+            FROM user_skips WHERE user_id = ? GROUP BY track_id
+        ) us ON us.track_id = t.id
+        ORDER BY t.artist, t.album, t.track_no
+        """,
+        (int(user_id), int(user_id), int(user_id), int(user_id)),
     ).fetchall()
     return [_row_dict(row) for row in rows if row is not None]
 
@@ -254,14 +319,20 @@ def user_track(conn: sqlite3.Connection, user_id: int,
         """
         SELECT t.*,
                CASE WHEN ul.track_id IS NULL THEN 0 ELSE 1 END AS liked,
+               CASE WHEN ud.track_id IS NULL THEN 0 ELSE 1 END AS disliked,
                COALESCE(up.play_count, 0) AS play_count,
+               COALESCE(up.completed_plays, 0) AS completed_plays,
                up.last_played AS last_played,
                COALESCE(us.skip_count, 0) AS skip_count
         FROM tracks t
         LEFT JOIN user_likes ul
                ON ul.track_id = t.id AND ul.user_id = ?
+        LEFT JOIN user_dislikes ud
+               ON ud.track_id = t.id AND ud.user_id = ?
         LEFT JOIN (
-            SELECT track_id, COUNT(*) AS play_count, MAX(ts) AS last_played
+            SELECT track_id, COUNT(*) AS play_count,
+                   SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS completed_plays,
+                   MAX(ts) AS last_played
             FROM user_plays WHERE user_id = ? GROUP BY track_id
         ) up ON up.track_id = t.id
         LEFT JOIN (
@@ -270,7 +341,7 @@ def user_track(conn: sqlite3.Connection, user_id: int,
         ) us ON us.track_id = t.id
         WHERE t.id = ?
         """,
-        (int(user_id), int(user_id), int(user_id), int(track_id)),
+        (int(user_id), int(user_id), int(user_id), int(user_id), int(track_id)),
     ).fetchone()
     return _row_dict(rows)
 
@@ -278,6 +349,7 @@ def user_track(conn: sqlite3.Connection, user_id: int,
 def public(row: sqlite3.Row) -> dict[str, Any]:
     data = {k: row[k] for k in PUBLIC_FIELDS if k in row.keys()}
     data["liked"] = bool(data.get("liked"))
+    data["disliked"] = bool(data.get("disliked"))
     return data
 
 
@@ -311,6 +383,23 @@ def record_play(conn: sqlite3.Connection, user_id: int, track_id: int,
     )
 
 
+def finish_play(conn: sqlite3.Connection, user_id: int, track_id: int,
+                seconds: float, completed: bool) -> None:
+    """Дозаполняет последнюю запись прослушивания длительностью/завершением."""
+    row = conn.execute(
+        "SELECT id FROM user_plays WHERE user_id = ? AND track_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (int(user_id), int(track_id)),
+    ).fetchone()
+    if row is None:
+        record_play(conn, user_id, track_id, seconds, completed)
+        return
+    conn.execute(
+        "UPDATE user_plays SET seconds = ?, completed = ? WHERE id = ?",
+        (float(seconds), 1 if completed else 0, int(row["id"])),
+    )
+
+
 def record_skip(conn: sqlite3.Connection, user_id: int, track_id: int) -> None:
     conn.execute(
         "INSERT INTO user_skips (user_id, track_id, ts) VALUES (?, ?, ?)",
@@ -325,9 +414,32 @@ def set_liked(conn: sqlite3.Connection, user_id: int, track_id: int, liked: bool
             "VALUES (?, ?, ?)",
             (int(user_id), int(track_id), time.time()),
         )
+        conn.execute(
+            "DELETE FROM user_dislikes WHERE user_id = ? AND track_id = ?",
+            (int(user_id), int(track_id)),
+        )
     else:
         conn.execute(
             "DELETE FROM user_likes WHERE user_id = ? AND track_id = ?",
+            (int(user_id), int(track_id)),
+        )
+
+
+def set_disliked(conn: sqlite3.Connection, user_id: int, track_id: int,
+                 disliked: bool) -> None:
+    if disliked:
+        conn.execute(
+            "INSERT OR IGNORE INTO user_dislikes(user_id, track_id, created_at) "
+            "VALUES (?, ?, ?)",
+            (int(user_id), int(track_id), time.time()),
+        )
+        conn.execute(
+            "DELETE FROM user_likes WHERE user_id = ? AND track_id = ?",
+            (int(user_id), int(track_id)),
+        )
+    else:
+        conn.execute(
+            "DELETE FROM user_dislikes WHERE user_id = ? AND track_id = ?",
             (int(user_id), int(track_id)),
         )
 
@@ -349,7 +461,8 @@ def meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 def list_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT id, username, display_name, is_admin FROM users ORDER BY username_lower"
+        "SELECT id, username, display_name, is_admin, created_at, last_login "
+        "FROM users ORDER BY username_lower"
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -463,3 +576,69 @@ def list_library_requests(conn: sqlite3.Connection, user_id: int | None,
                "WHERE r.user_id = ? ORDER BY r.created_at DESC")
         params = (int(user_id or 0),)
     return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+# --- видео ------------------------------------------------------------
+
+VIDEO_PUBLIC_FIELDS = [
+    "id", "title", "channel", "source_url", "duration", "size",
+    "thumbnail", "added_at", "play_count", "last_played",
+]
+
+
+def video_public(row: sqlite3.Row | dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    data = {k: row[k] for k in VIDEO_PUBLIC_FIELDS if k in row.keys()}
+    return data
+
+
+def list_videos(conn: sqlite3.Connection, q: str = "", limit: int = 500) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM videos"
+    params: list[Any] = []
+    if q:
+        like = f"%{q.lower()}%"
+        sql += " WHERE lower(title) LIKE ? OR lower(channel) LIKE ?"
+        params.extend([like, like])
+    sql += " ORDER BY added_at DESC, id DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 2000)))
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def get_video(conn: sqlite3.Connection, video_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM videos WHERE id = ?", (int(video_id),)).fetchone()
+
+
+def get_video_by_path(conn: sqlite3.Connection, path: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM videos WHERE path = ?", (path,)).fetchone()
+
+
+def upsert_video(conn: sqlite3.Connection, values: dict[str, Any]) -> int:
+    existing = get_video_by_path(conn, values["path"])
+    fields = ["path", "title", "channel", "source_url", "duration", "size",
+              "mtime", "thumbnail"]
+    if existing:
+        sets = ", ".join(f"{f} = ?" for f in fields)
+        conn.execute(
+            f"UPDATE videos SET {sets} WHERE id = ?",
+            [values.get(f, "") for f in fields] + [int(existing["id"])],
+        )
+        return int(existing["id"])
+    cols = fields + ["added_at"]
+    cur = conn.execute(
+        f"INSERT INTO videos ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+        [values.get(f, "") for f in fields] + [time.time()],
+    )
+    return int(cur.lastrowid)
+
+
+def delete_video(conn: sqlite3.Connection, video_id: int) -> bool:
+    cur = conn.execute("DELETE FROM videos WHERE id = ?", (int(video_id),))
+    return cur.rowcount > 0
+
+
+def record_video_play(conn: sqlite3.Connection, video_id: int) -> None:
+    conn.execute(
+        "UPDATE videos SET play_count = play_count + 1, last_played = ? WHERE id = ?",
+        (time.time(), int(video_id)),
+    )

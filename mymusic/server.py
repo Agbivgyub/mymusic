@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -47,9 +48,11 @@ SCAN_LOCK = threading.Lock()
 YOUTUBE_LOCK = threading.Lock()
 YOUTUBE_RUN_LOCK = threading.Lock()
 YOUTUBE_JOB: dict = {}
+YOUTUBE_VIDEO_JOB: dict = {}
 # Загрузки «на устройство»: user_id -> job. Файл живёт на сервере недолго —
 # только пока клиент его не забрал.
 YOUTUBE_DEVICE_JOBS: dict = {}
+YOUTUBE_VIDEO_DEVICE_JOBS: dict = {}
 YOUTUBE_DEVICE_TTL = 60 * 60
 YOUTUBE_ACTIVE = ("queued", "downloading", "converting", "importing", "scanning")
 
@@ -68,12 +71,13 @@ def youtube_job_public(job: dict) -> dict:
     }
 
 
-def youtube_device_job_public(job: dict) -> dict:
+def youtube_device_job_public(job: dict, *, video: bool = False) -> dict:
     data = youtube_job_public(job)
     data["filename"] = job.get("filename", "")
     data["size"] = job.get("size", 0)
+    prefix = "/api/youtube/video/device" if video else "/api/youtube/device"
     data["download_url"] = (
-        f"/api/youtube/device/{job['id']}/file"
+        f"{prefix}/{job['id']}/file"
         if job.get("status") == "ready" and job.get("id") else ""
     )
     return data
@@ -110,6 +114,46 @@ def _youtube_work(job: dict, url: str) -> None:
         detail = "Трек добавлен в фонотеку" if moved == 1 else f"Добавлено треков: {moved}"
         _youtube_update(job, status="done", finished_at=time.time(), detail=detail)
     except Exception as exc:  # noqa: BLE001 — текст ошибки уходит в интерфейс
+        _youtube_update(job, status="error", finished_at=time.time(),
+                        error=str(exc)[:600] or "Не удалось скачать видео")
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _video_work(job: dict, url: str) -> None:
+    job_dir = config.DATA_DIR / "ytdl-video" / job["id"]
+    try:
+        def on_progress(status: str, percent: float, detail: str) -> None:
+            _youtube_update(job, status=status, progress=round(percent, 1), detail=detail)
+
+        with YOUTUBE_RUN_LOCK:
+            files = youtubedl.download_video(url, job_dir, on_progress)
+        _youtube_update(job, status="importing", progress=99, detail="Сохраняем видео…")
+        config.VIDEO_DIR.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        last_name = ""
+        for video in files:
+            destination = youtubedl.unique_destination(config.VIDEO_DIR, video.name)
+            shutil.move(str(video), str(destination))
+            moved += 1
+            meta = youtubedl.video_metadata(destination)
+            last_name = meta["title"]
+            with db.connect() as conn:
+                db.upsert_video(conn, {
+                    "path": str(destination),
+                    "title": meta["title"],
+                    "channel": "",
+                    "source_url": url,
+                    "duration": meta["duration"],
+                    "size": destination.stat().st_size,
+                    "mtime": destination.stat().st_mtime,
+                    "thumbnail": "",
+                })
+                conn.commit()
+        detail = "Видео добавлено" if moved == 1 else f"Добавлено видео: {moved}"
+        _youtube_update(job, status="done", finished_at=time.time(), detail=detail,
+                        title=last_name if moved == 1 else f"{moved} видео")
+    except Exception as exc:
         _youtube_update(job, status="error", finished_at=time.time(),
                         error=str(exc)[:600] or "Не удалось скачать видео")
     finally:
@@ -156,21 +200,46 @@ def _youtube_device_work(job: dict, url: str) -> None:
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
+def _youtube_video_device_work(job: dict, url: str) -> None:
+    job_dir = config.DATA_DIR / "ytdl-video-device" / str(job["id"])
+    try:
+        def on_progress(status: str, percent: float, detail: str) -> None:
+            _youtube_update(job, status=status, progress=round(percent, 1), detail=detail)
+
+        with YOUTUBE_RUN_LOCK:
+            files = youtubedl.download_video(url, job_dir, on_progress)
+        if not files:
+            raise RuntimeError("yt-dlp не вернул видеофайл")
+        result = files[0]
+        _youtube_update(job, status="ready", progress=100, filename=result.name,
+                        size=result.stat().st_size, finished_at=time.time(),
+                        detail="Готово — сохраняем видео на устройство",
+                        title=result.stem)
+    except Exception as exc:
+        _youtube_update(job, status="error", finished_at=time.time(),
+                        error=str(exc)[:600] or "Не удалось скачать видео")
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
 def _youtube_device_cleanup() -> None:
     """Удаляет старые задания и невостребованные файлы."""
     now = time.time()
     expired: list[dict] = []
     with YOUTUBE_LOCK:
-        for user_id, job in list(YOUTUBE_DEVICE_JOBS.items()):
-            if job.get("status") in YOUTUBE_ACTIVE:
-                continue
-            finished = float(job.get("finished_at") or job.get("created_at") or now)
-            if now - finished > YOUTUBE_DEVICE_TTL:
-                expired.append(job)
-                YOUTUBE_DEVICE_JOBS.pop(user_id, None)
+        for store, kind in ((YOUTUBE_DEVICE_JOBS, "audio"),
+                            (YOUTUBE_VIDEO_DEVICE_JOBS, "video")):
+            for user_id, job in list(store.items()):
+                if job.get("status") in YOUTUBE_ACTIVE:
+                    continue
+                finished = float(job.get("finished_at") or job.get("created_at") or now)
+                if now - finished > YOUTUBE_DEVICE_TTL:
+                    job["kind"] = kind
+                    expired.append(job)
+                    store.pop(user_id, None)
     for job in expired:
+        folder = "ytdl-video-device" if job.get("kind") == "video" else "ytdl-device"
         shutil.rmtree(
-            config.DATA_DIR / "ytdl-device" / str(job.get("id")),
+            config.DATA_DIR / folder / str(job.get("id")),
             ignore_errors=True,
         )
 
@@ -245,6 +314,9 @@ class Api:
         self.user_id = int(user["id"])
         self.rows = db.user_rows(conn, self.user_id)
         self.by_id = {int(r["id"]): r for r in self.rows}
+        self.reputation = {
+            int(r["id"]): recommend.track_reputation(r) for r in self.rows
+        }
 
     def tracks(self, ids) -> list[dict]:
         return [serialize(self.by_id[i]) for i in ids if i in self.by_id]
@@ -289,7 +361,12 @@ class Api:
                 "cover_url": f"/api/cover/{cover}" if cover else "",
             })
 
-        collections = recommend.auto_collections(rows)
+        # Каждый запуск/обновление главной получает новый seed: подборки
+        # по настроению собираются по-новому, а превью и открытая подборка
+        # совпадают, потому что клиент передаёт этот же seed в /api/collection.
+        collection_seed = secrets.randbelow(2 ** 31 - 2) + 1
+        collections = [recommend.new_collection(rows)]
+        collections.extend(recommend.auto_collections(rows, seed=collection_seed))
         genres = recommend.genre_collections(rows)
 
         return {
@@ -301,36 +378,83 @@ class Api:
             "user": accounts.public_user(self.user),
             "scan": dict(SCAN_STATE),
             "collections": [self.collection_payload(c, 4) for c in collections],
+            "collection_seed": collection_seed,
             "genres": [self.collection_payload(c, 4) for c in genres[:8]],
             "recent": [serialize(r) for r in recent],
             "artists": artists,
             "liked_ids": [int(r["id"]) for r in liked],
+            "disliked_ids": [int(r["id"]) for r in rows if r["disliked"]],
             "continuation": (
                 [summarize(r) for r in recently_played] or [summarize(r) for r in recent[:6]]
             ),
         }
 
-    def wave(self, seed_param: str, exclude: set[int], limit: int) -> dict:
+    def wave(self, seed_param: str, exclude: set[int], limit: int,
+             exclude_artists: list[str] | None = None,
+             exclude_genres: list[str] | None = None) -> dict:
         seeds: list[int] = []
+        seed_weights: list[float] | None = None
         if seed_param:
             for chunk in re.split(r"[,\s]+", seed_param):
                 if chunk.isdigit():
                     seeds.append(int(chunk))
         if not seeds:
-            liked = [int(r["id"]) for r in self.rows if r["liked"]]
+            liked_rows = [r for r in self.rows if r["liked"]]
             played = sorted(
                 [r for r in self.rows if r["last_played"]],
                 key=lambda r: r["last_played"], reverse=True,
             )[:8]
-            seeds = liked[:20] or [int(r["id"]) for r in played]
-            if not seeds:
+            if liked_rows:
+                picked = liked_rows[:20]
+                seeds = [int(r["id"]) for r in picked]
+                # Ранний лайк тоже участвует в семени, но с меньшим весом.
+                seed_weights = [
+                    0.2 + 0.8 * recommend.listen_confidence(r) for r in picked
+                ]
+            elif played:
+                seeds = [int(r["id"]) for r in played]
+                seed_weights = [
+                    0.2 + 0.8 * recommend.listen_confidence(r) for r in played
+                ]
+            else:
                 seeds = [int(r["id"]) for r in self.rows[:20]]
-        seeds = [s for s in seeds if s in self.by_id]
+        if seed_weights is not None:
+            pairs = [
+                (s, w) for s, w in zip(seeds, seed_weights) if s in self.by_id
+            ]
+            seeds = [s for s, _ in pairs]
+            seed_weights = [w for _, w in pairs]
+        else:
+            seeds = [s for s in seeds if s in self.by_id]
         if not seeds:
             return {"seed": None, "tracks": []}
 
+        # Фильтры «не играть этого исполнителя/жанр» применяются до
+        # рекомендателя, чтобы волна сразу добирала очередь без них.
+        blocked_names = {
+            name.strip().lower()
+            for name in (exclude_artists or [])
+            if name and name.strip()
+        }
+        blocked_genres = {
+            genre.strip().lower()
+            for genre in (exclude_genres or [])
+            if genre and genre.strip()
+        }
+        if blocked_names or blocked_genres:
+            for row in self.rows:
+                artist = (row["artist"] or "").strip().lower()
+                genres = {
+                    part.strip().lower()
+                    for part in re.split(r"[,;/]", row["genre"] or "")
+                    if part.strip()
+                }
+                if artist in blocked_names or (genres & blocked_genres):
+                    exclude.add(int(row["id"]))
+
         rec = recommend.Recommender(self.rows)
-        ids = rec.wave(seeds, exclude=exclude, limit=limit)
+        ids = rec.wave(seeds, exclude=exclude, limit=limit,
+                       reputation=self.reputation, seed_weights=seed_weights)
         if not ids:
             pool = [i for i in self.by_id if i not in exclude]
             ids = pool[:limit]
@@ -338,6 +462,52 @@ class Api:
             "seed": seeds[0] if seeds else None,
             "tracks": [serialize(self.by_id[i]) for i in ids if i in self.by_id],
         }
+
+    def wave_filters(self) -> dict:
+        """Все исполнители и жанры фонотеки для фильтра волны."""
+        artists: dict[str, int] = {}
+        genres: dict[str, int] = {}
+        for row in self.rows:
+            artist = (row["artist"] or "").strip()
+            if artist:
+                artists[artist] = artists.get(artist, 0) + 1
+            seen = set()
+            for part in re.split(r"[,;/]", row["genre"] or ""):
+                name = part.strip()
+                key = name.lower()
+                if not name or key in seen:
+                    continue
+                seen.add(key)
+                genres[name] = genres.get(name, 0) + 1
+        return {
+            "artists": [
+                {"name": name, "count": count}
+                for name, count in sorted(
+                    artists.items(), key=lambda item: (-item[1], item[0].lower()))
+            ],
+            "genres": [
+                {"name": name, "count": count}
+                for name, count in sorted(
+                    genres.items(), key=lambda item: (-item[1], item[0].lower()))
+            ],
+        }
+
+
+def _query_list(query: dict, key: str) -> list[str]:
+    """Список строк из query: JSON-массив или строка через запятую.
+
+    JSON нужен, потому что имена исполнителей могут сами содержать запятые.
+    """
+    raw = (query.get(key, [""])[0] or "").strip()
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+    except (TypeError, ValueError):
+        pass
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -518,6 +688,11 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path.startswith("/api/"):
+            # Обновление приложения доступно без входа: Android-загрузчик
+            # обновлений не всегда имеет доступ к HttpOnly-cookie WebView.
+            if path in ("/api/app/version", "/api/app/apk"):
+                self.handle_app_update(path)
+                return
             conn = db.connect()
             try:
                 if path == "/api/auth/status":
@@ -560,6 +735,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        conn = db.connect()
+        try:
+            user = self.session_user(conn)
+            if user is None:
+                self.require_auth()
+                return
+            if not self.same_origin():
+                self.send_error_json(403, "Запрос с чужого сайта отклонён.")
+                return
+            m = re.fullmatch(r"/api/videos/([0-9]+)", path)
+            if not m:
+                self.send_error_json(404, "not found")
+                return
+            self.delete_video(conn, user, int(m.group(1)))
+        except Exception as exc:  # noqa: BLE001
+            self.send_error_json(500, str(exc))
+        finally:
+            conn.close()
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -608,6 +805,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.youtube_download(conn, user, body)
             elif path == "/api/youtube/device":
                 self.youtube_device_download(user, body)
+            elif path == "/api/youtube/video/download":
+                self.youtube_video_download(user, body)
+            elif path == "/api/youtube/video/device":
+                self.youtube_video_device_download(user, body)
+            elif (m := re.fullmatch(r"/api/video/([0-9]+)/play", path)):
+                video_id = int(m.group(1))
+                if db.get_video(conn, video_id) is None:
+                    self.send_error_json(404, "video not found")
+                    return
+                db.record_video_play(conn, video_id)
+                conn.commit()
+                self.send_json({"ok": True})
             elif path == "/api/like":
                 track_id = int(body.get("id", 0))
                 if not db.get_track(conn, track_id):
@@ -616,7 +825,22 @@ class Handler(BaseHTTPRequestHandler):
                 liked = bool(body.get("liked"))
                 db.set_liked(conn, user_id, track_id, liked)
                 conn.commit()
-                self.send_json({"ok": True, "id": track_id, "liked": liked})
+                self.send_json({
+                    "ok": True, "id": track_id, "liked": liked,
+                    "disliked": False if liked else None,
+                })
+            elif path == "/api/dislike":
+                track_id = int(body.get("id", 0))
+                if not db.get_track(conn, track_id):
+                    self.send_error_json(404, "track not found")
+                    return
+                disliked = bool(body.get("disliked"))
+                db.set_disliked(conn, user_id, track_id, disliked)
+                conn.commit()
+                self.send_json({
+                    "ok": True, "id": track_id, "disliked": disliked,
+                    "liked": False if disliked else None,
+                })
             elif path == "/api/play":
                 track_id = int(body.get("id", 0))
                 if not db.get_track(conn, track_id):
@@ -624,7 +848,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 seconds = float(body.get("seconds", 0) or 0)
                 completed = bool(body.get("completed"))
-                db.record_play(conn, user_id, track_id, seconds, completed)
+                if bool(body.get("finish")):
+                    db.finish_play(conn, user_id, track_id, seconds, completed)
+                else:
+                    db.record_play(conn, user_id, track_id, seconds, completed)
                 conn.commit()
                 self.send_json({"ok": True})
             elif path == "/api/skip":
@@ -645,6 +872,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.share_download_token(conn, user, int(m.group(1)))
             elif (m := re.fullmatch(r"/api/library-request/(\d+)/(approve|reject)", path)):
                 self.library_request_resolve(conn, user, int(m.group(1)), m.group(2))
+            elif (m := re.fullmatch(r"/api/admin/users/(\d+)/password", path)):
+                self.admin_reset_password(conn, user, int(m.group(1)), body)
             elif path == "/api/scan":
                 force = bool(body.get("force"))
                 started = start_scan(force=force)
@@ -710,6 +939,172 @@ class Handler(BaseHTTPRequestHandler):
         ).start()
         self.send_json({"ok": True, "job": youtube_job_public(shared_job)},
                        status=202)
+
+    def youtube_video_download(self, user, body: dict) -> None:
+        """Скачать одно видео с YouTube в библиотеку сервера (только админ)."""
+        if not user["is_admin"]:
+            self.send_error_json(403, "Скачивать видео может только администратор")
+            return
+        if not bool(body.get("confirm")):
+            self.send_error_json(
+                400,
+                "Подтвердите, что вы отвечаете за соблюдение авторских прав "
+                "и правил YouTube",
+            )
+            return
+        try:
+            url = youtubedl.validate_target(str(body.get("url", "")))[0]
+        except youtubedl.YoutubeError as exc:
+            self.send_error_json(400, str(exc))
+            return
+        if not youtubedl.available():
+            self.send_error_json(
+                503,
+                "yt-dlp не установлен на сервере. Установите его: "
+                "python3 -m pip install --user yt-dlp",
+            )
+            return
+        with YOUTUBE_LOCK:
+            if YOUTUBE_VIDEO_JOB.get("status") in YOUTUBE_ACTIVE:
+                self.send_error_json(409, "Видео уже скачивается — дождитесь завершения")
+                return
+            job = {
+                "id": f"{int(time.time() * 1000)}",
+                "status": "queued", "progress": 0, "detail": "В очереди…",
+                "error": "", "title": "", "url": url,
+                "created_at": time.time(), "finished_at": None,
+            }
+            YOUTUBE_VIDEO_JOB.clear()
+            YOUTUBE_VIDEO_JOB.update(job)
+            shared_job = YOUTUBE_VIDEO_JOB
+        threading.Thread(
+            target=_video_work, args=(shared_job, url),
+            name="mymusic-youtube-video", daemon=True,
+        ).start()
+        self.send_json({"ok": True, "job": youtube_job_public(shared_job)},
+                       status=202)
+
+    def youtube_video_status(self) -> None:
+        with YOUTUBE_LOCK:
+            job = dict(YOUTUBE_VIDEO_JOB)
+        self.send_json({
+            "job": youtube_job_public(job) if job else None,
+            "available": youtubedl.available(),
+        })
+
+    def youtube_video_device_download(self, user, body: dict) -> None:
+        """Видео «на устройство»: доступно всем, в библиотеку сервера не идёт."""
+        if not bool(body.get("confirm")):
+            self.send_error_json(
+                400,
+                "Подтвердите, что вы отвечаете за соблюдение авторских прав "
+                "и правил YouTube",
+            )
+            return
+        try:
+            url = youtubedl.validate_target(str(body.get("url", "")))[0]
+        except youtubedl.YoutubeError as exc:
+            self.send_error_json(400, str(exc))
+            return
+        if not youtubedl.available():
+            self.send_error_json(503, "yt-dlp не установлен на сервере")
+            return
+        _youtube_device_cleanup()
+        user_id = int(user["id"])
+        with YOUTUBE_LOCK:
+            current = YOUTUBE_VIDEO_DEVICE_JOBS.get(user_id)
+            if current and current.get("status") in YOUTUBE_ACTIVE:
+                self.send_error_json(409, "Видео уже скачивается — дождитесь завершения")
+                return
+            old = YOUTUBE_VIDEO_DEVICE_JOBS.pop(user_id, None)
+            job = {
+                "id": f"{int(time.time() * 1000)}",
+                "user_id": user_id,
+                "status": "queued", "progress": 0, "detail": "В очереди…",
+                "error": "", "title": "", "url": url,
+                "filename": "", "size": 0,
+                "created_at": time.time(), "finished_at": None,
+            }
+            YOUTUBE_VIDEO_DEVICE_JOBS[user_id] = job
+        if old:
+            shutil.rmtree(config.DATA_DIR / "ytdl-video-device" / str(old.get("id")),
+                          ignore_errors=True)
+        threading.Thread(
+            target=_youtube_video_device_work, args=(job, url),
+            name="mymusic-youtube-video-device", daemon=True,
+        ).start()
+        self.send_json({"ok": True, "job": youtube_device_job_public(job, video=True)},
+                       status=202)
+
+    def youtube_video_device_status(self, user) -> None:
+        _youtube_device_cleanup()
+        with YOUTUBE_LOCK:
+            job = YOUTUBE_VIDEO_DEVICE_JOBS.get(int(user["id"]))
+            snapshot = dict(job) if job else None
+        self.send_json({
+            "job": youtube_device_job_public(snapshot, video=True) if snapshot else None,
+            "available": youtubedl.available(),
+        })
+
+    def youtube_video_device_file(self, user, job_id: str) -> None:
+        user_id = int(user["id"])
+        with YOUTUBE_LOCK:
+            job = YOUTUBE_VIDEO_DEVICE_JOBS.get(user_id)
+            if not job or str(job.get("id")) != job_id or job.get("status") != "ready":
+                self.send_error_json(404, "Загрузка не найдена или ещё не готова")
+                return
+            filename = youtubedl._safe_name(str(job.get("filename", "")))
+            base = (config.DATA_DIR / "ytdl-video-device" / job_id).resolve()
+            target = (base / filename).resolve()
+            if not target.is_relative_to(base) or not target.is_file():
+                self.send_error_json(404, "Файл не найден")
+                return
+            snapshot = dict(job)
+        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(target.stat().st_size))
+        self.send_header("Content-Disposition",
+                         f"attachment; filename*=UTF-8''{quote(filename)}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            with open(target, "rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, 256 * 1024)
+        _youtube_update(job, status="done", detail="Файл сохранён на устройство",
+                        finished_at=time.time())
+        shutil.rmtree(base, ignore_errors=True)
+
+    def list_videos(self, conn, query: dict) -> None:
+        q = (query.get("q", [""])[0] or "").strip()
+        rows = db.list_videos(conn, q=q)
+        self.send_json({"videos": [db.video_public(r) for r in rows]})
+
+    def get_video(self, conn, video_id: int) -> None:
+        row = db.get_video(conn, video_id)
+        if row is None:
+            self.send_error_json(404, "video not found")
+            return
+        self.send_json({"video": db.video_public(row)})
+
+    def delete_video(self, conn, user, video_id: int) -> None:
+        if not user["is_admin"]:
+            self.send_error_json(403, "Удалять видео может только администратор")
+            return
+        row = db.get_video(conn, video_id)
+        if row is None:
+            self.send_error_json(404, "video not found")
+            return
+        path = Path(row["path"])
+        base = config.VIDEO_DIR.resolve()
+        if path.resolve().is_relative_to(base):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        db.delete_video(conn, video_id)
+        conn.commit()
+        self.send_json({"ok": True})
 
     def youtube_device_download(self, user, body: dict) -> None:
         """Скачивание на устройство пользователя: доступно всем профилям.
@@ -1093,6 +1488,36 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             pass
 
+    def admin_reset_password(self, conn, user, target_id: int, body: dict) -> None:
+        """Админ задаёт новый пароль пользователю.
+
+        Старый пароль посмотреть нельзя: в базе лежит только необратимый хеш.
+        Если пользователь забыл пароль, администратор генерирует новый
+        (например, ``kofe-4821``) и передаёт его лично.
+        """
+        if not self.require_admin(user):
+            return
+        target = accounts.get_user(conn, target_id)
+        if target is None:
+            self.send_error_json(404, "Пользователь не найден")
+            return
+        password = str(body.get("password") or "").strip()
+        if not password:
+            password = accounts.generate_password()
+        try:
+            password = accounts.set_password(conn, target_id, password)
+        except accounts.AuthError as exc:
+            self.send_error_json(exc.status, str(exc))
+            return
+        conn.commit()
+        self.send_json({
+            "ok": True,
+            "id": int(target["id"]),
+            "username": target["username"],
+            "display_name": target["display_name"] or target["username"],
+            "password": password,
+        })
+
     def log_client_diag(self, body: dict, user_id: int) -> None:
         """Журнал ошибок клиента (например, почему не скачался трек)."""
         entry = {
@@ -1119,7 +1544,45 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/users":
             user_id = int(user["id"])
             users = [u for u in db.list_users(conn) if int(u["id"]) != user_id]
+            # Для выбора получателя достаточно имени; время входа не нужно.
+            self.send_json({"users": [
+                {
+                    "id": u["id"],
+                    "username": u["username"],
+                    "display_name": u["display_name"],
+                    "is_admin": bool(u["is_admin"]),
+                }
+                for u in users
+            ]})
+        elif path == "/api/admin/users":
+            if not self.require_admin(user):
+                return
+            users = []
+            for item in db.list_users(conn):
+                entry = dict(item)
+                entry["priority"] = recommend.user_priority_summary(
+                    db.user_priority_rows(conn, int(item["id"]))
+                )
+                users.append(entry)
             self.send_json({"users": users})
+        elif (m := re.fullmatch(r"/api/admin/users/(\d+)/priority", path)):
+            if not self.require_admin(user):
+                return
+            target = accounts.get_user(conn, int(m.group(1)))
+            if target is None:
+                self.send_error_json(404, "Пользователь не найден")
+                return
+            rows = db.user_priority_rows(conn, int(target["id"]))
+            self.send_json({
+                "user": {
+                    "id": int(target["id"]),
+                    "username": target["username"],
+                    "display_name": target["display_name"] or target["username"],
+                    "is_admin": bool(target["is_admin"]),
+                },
+                "summary": recommend.user_priority_summary(rows),
+                "tracks": recommend.user_priority_tracks(rows),
+            })
         elif path == "/api/share/incoming":
             rows = db.list_share_requests(conn, int(user["id"]), "incoming")
             self.send_json({"requests": [self.share_payload(conn, r) for r in rows]})
@@ -1149,10 +1612,26 @@ class Handler(BaseHTTPRequestHandler):
                 "job": youtube_job_public(job) if job else None,
                 "available": youtubedl.available(),
             })
+        elif path == "/api/youtube/video/status":
+            self.youtube_video_status()
+        elif path == "/api/youtube/video/device/status":
+            self.youtube_video_device_status(user)
+        elif (m := re.fullmatch(r"/api/youtube/video/device/([0-9]+)/file", path)):
+            self.youtube_video_device_file(user, m.group(1))
         elif path == "/api/youtube/device/status":
             self.youtube_device_status(user)
         elif (m := re.fullmatch(r"/api/youtube/device/([0-9]+)/file", path)):
             self.youtube_device_file(user, m.group(1))
+        elif path == "/api/videos":
+            self.list_videos(conn, query)
+        elif (m := re.fullmatch(r"/api/videos/([0-9]+)", path)):
+            self.get_video(conn, int(m.group(1)))
+        elif (m := re.fullmatch(r"/api/video/([0-9]+)", path)):
+            row = db.get_video(conn, int(m.group(1)))
+            if row is None:
+                self.send_error_json(404, "video not found")
+                return
+            self.serve_media_file(row["path"], cache_control="private, max-age=86400")
         elif path == "/api/share/outgoing":
             rows = db.list_share_requests(conn, int(user["id"]), "outgoing")
             self.send_json({"requests": [self.share_payload(conn, r) for r in rows]})
@@ -1228,12 +1707,25 @@ class Handler(BaseHTTPRequestHandler):
                 limit = min(50, max(1, int(query.get("limit", ["20"])[0])))
             except ValueError:
                 limit = 20
-            self.send_json(api.wave(seed, exclude, limit))
+            self.send_json(api.wave(
+                seed, exclude, limit,
+                exclude_artists=_query_list(query, "not_artists"),
+                exclude_genres=_query_list(query, "not_genres"),
+            ))
+        elif path == "/api/wave/filters":
+            self.send_json(api.wave_filters())
         elif path == "/api/collection" or path.startswith("/api/collection/"):
             key = query.get("key", [""])[0]
             if path.startswith("/api/collection/"):
                 key = path.split("/api/collection/", 1)[1]
-            collection = recommend.build_collection(api.rows, key)
+            seed = None
+            seed_raw = query.get("seed", [""])[0]
+            if seed_raw:
+                try:
+                    seed = int(seed_raw)
+                except ValueError:
+                    seed = None
+            collection = recommend.build_collection(api.rows, key, seed=seed)
             if not collection:
                 self.send_error_json(404, "collection not found")
                 return
@@ -1260,6 +1752,52 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_audio(row["path"])
         else:
             self.send_error_json(404, "not found")
+
+    # --- обновление Android-приложения ---------------------------------
+    def handle_app_update(self, path: str) -> None:
+        """Отдаёт метаданные и APK, собранные build-apk.sh.
+
+        ``android/update.json`` пишется рядом с APK при сборке. Телефон
+        сравнивает versionCode со своей версией и предлагает установку.
+        """
+        meta_path = config.UPDATE_DIR / "update.json"
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.send_error_json(
+                503,
+                "Обновление ещё не собрано. Запустите android/build-apk.sh "
+                "на компьютере с сервером.",
+            )
+            return
+        if not isinstance(meta, dict):
+            self.send_error_json(503, "Некорректный update.json")
+            return
+        file_name = os.path.basename(str(meta.get("file") or ""))
+        base = config.UPDATE_DIR.resolve()
+        target = (base / file_name).resolve()
+        if not file_name or not target.is_relative_to(base) or not target.is_file():
+            self.send_error_json(404, "Файл обновления не найден")
+            return
+
+        if path == "/api/app/version":
+            try:
+                version_code = int(meta.get("versionCode") or 0)
+            except (TypeError, ValueError):
+                version_code = 0
+            self.send_json({
+                "versionCode": version_code,
+                "versionName": str(meta.get("versionName") or ""),
+                "file": file_name,
+                "size": target.stat().st_size,
+                "sha256": str(meta.get("sha256") or ""),
+                "builtAt": meta.get("builtAt"),
+                "notes": str(meta.get("notes") or ""),
+                "download_url": "/api/app/apk",
+            })
+            return
+
+        self.serve_file(target)
 
     # --- файлы ---------------------------------------------------------
     def serve_file(self, target: Path) -> None:
@@ -1299,6 +1837,9 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def serve_audio(self, file_path: str) -> None:
+        self.serve_media_file(file_path, cache_control="private, max-age=86400")
+
+    def serve_media_file(self, file_path: str, cache_control: str = "private, max-age=86400") -> None:
         try:
             size = os.path.getsize(file_path)
         except OSError:
@@ -1330,6 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", cache_control)
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()

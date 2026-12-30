@@ -54,6 +54,8 @@ for _ext, _mime in {
     ".m4a": "audio/mp4",
     ".aac": "audio/aac",
     ".wav": "audio/wav",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
 }.items():
     mimetypes.add_type(_mime, _ext)
 
@@ -137,6 +139,12 @@ def _safe_ext(ext: str) -> str:
     return value or "mp3"
 
 
+def _safe_video_ext(ext: str) -> str:
+    """Расширение видеофайла; по умолчанию mp4, а не аудио-расширение."""
+    value = re.sub(r"[^a-z0-9]", "", (ext or "").lower())
+    return value or "mp4"
+
+
 class OfflineStore:
     """Метаданные и файлы скачанных треков.
 
@@ -149,37 +157,46 @@ class OfflineStore:
         "track_no", "disc_no", "duration", "bpm", "energy", "danceability",
         "valence", "brightness", "loudness", "key_index", "key_mode", "key",
     )
+    VIDEO_FIELDS = ("title", "channel", "source_url", "duration", "size", "thumbnail")
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = Path(root).expanduser() if root else default_data_dir() / "offline"
         self.audio_dir = self.root / "audio"
         self.cover_dir = self.root / "covers"
+        self.video_dir = self.root / "videos"
         self.meta_path = self.root / "offline.json"
         self.lock = threading.RLock()
         self.batching = False
-        self.data: dict[str, Any] = {"version": 1, "tracks": {}}
+        self.data: dict[str, Any] = {"version": 1, "tracks": {}, "videos": {}}
         self._load()
 
     # --- файлы --------------------------------------------------------
     def _load(self) -> None:
         try:
             raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and isinstance(raw.get("tracks"), dict):
+            if isinstance(raw, dict) and (
+                isinstance(raw.get("tracks"), dict) or isinstance(raw.get("videos"), dict)
+            ):
                 self.data = raw
         except (OSError, ValueError):
-            self.data = {"version": 1, "tracks": {}}
+            self.data = {"version": 1, "tracks": {}, "videos": {}}
+        if not isinstance(self.data.get("tracks"), dict):
+            self.data["tracks"] = {}
+        if not isinstance(self.data.get("videos"), dict):
+            self.data["videos"] = {}
 
         # Загрузка, прерванная закрытием приложения, не должна навсегда
-        # остаться в состоянии «downloading».
+        # остаться в состоянии «downloading» — ни для треков, ни для видео.
         changed = False
-        for entry in self.data["tracks"].values():
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("status") in ("queued", "downloading"):
-                entry["status"] = "error"
-                entry["error"] = "Загрузка была прервана"
-                entry["progress"] = 0
-                changed = True
+        for entries in (self.data["tracks"], self.data["videos"]):
+            for entry in entries.values():
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("status") in ("queued", "downloading"):
+                    entry["status"] = "error"
+                    entry["error"] = "Загрузка была прервана"
+                    entry["progress"] = 0
+                    changed = True
         if changed:
             self.save()
 
@@ -266,7 +283,9 @@ class OfflineStore:
                 "remote_cover": str(track.get("cover_url") or ""),
                 "liked": bool(existing.get("liked", track.get("liked", False)))
                 if isinstance(existing, dict) else bool(track.get("liked", False)),
+                "disliked": bool(existing.get("disliked", False)) if isinstance(existing, dict) else False,
                 "play_count": int(existing.get("play_count", 0)) if isinstance(existing, dict) else 0,
+                "completed_plays": int(existing.get("completed_plays", 0)) if isinstance(existing, dict) else 0,
                 "skip_count": int(existing.get("skip_count", 0)) if isinstance(existing, dict) else 0,
                 "last_played": float(existing.get("last_played", 0)) if isinstance(existing, dict) else 0.0,
                 "added_at": float(existing.get("added_at", 0)) if isinstance(existing, dict) else now,
@@ -346,9 +365,9 @@ class OfflineStore:
 
     def clear_all(self) -> None:
         with self.lock:
-            self.data = {"version": 1, "tracks": {}}
+            self.data = {"version": 1, "tracks": {}, "videos": {}}
             self._save_locked()
-        for directory in (self.audio_dir, self.cover_dir):
+        for directory in (self.audio_dir, self.cover_dir, self.video_dir):
             try:
                 shutil.rmtree(directory)
             except OSError:
@@ -360,6 +379,18 @@ class OfflineStore:
             if not isinstance(entry, dict):
                 return
             entry["liked"] = bool(liked)
+            if liked:
+                entry["disliked"] = False
+            self._save_locked()
+
+    def set_disliked(self, track_id: int, disliked: bool) -> None:
+        with self.lock:
+            entry = self._tracks_locked().get(str(int(track_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["disliked"] = bool(disliked)
+            if disliked:
+                entry["liked"] = False
             self._save_locked()
 
     def record_play(self, track_id: int) -> None:
@@ -369,6 +400,16 @@ class OfflineStore:
                 return
             entry["play_count"] = int(entry.get("play_count", 0)) + 1
             entry["last_played"] = time.time()
+            self._save_locked()
+
+    def finish_play(self, track_id: int, completed: bool) -> None:
+        if not completed:
+            return
+        with self.lock:
+            entry = self._tracks_locked().get(str(int(track_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["completed_plays"] = int(entry.get("completed_plays", 0)) + 1
             self._save_locked()
 
     def record_skip(self, track_id: int) -> None:
@@ -432,23 +473,227 @@ class OfflineStore:
     def status_payload(self) -> dict[str, Any]:
         with self.lock:
             tracks = self._tracks_locked()
-            result: dict[str, dict[str, Any]] = {}
+            active: dict[str, Any] = {}
+            done_ids: list[int] = []
             done = 0
             size = 0
             for key, entry in tracks.items():
                 if not isinstance(entry, dict):
                     continue
-                result[key] = {
-                    "status": entry.get("status", "none"),
+                status = entry.get("status", "none")
+                if status == "done":
+                    done += 1
+                    size += max(0, int(entry.get("bytes") or entry.get("downloaded") or 0))
+                    try:
+                        done_ids.append(int(key))
+                    except (TypeError, ValueError):
+                        pass
+                    continue
+                active[key] = {
+                    "status": status,
                     "progress": int(entry.get("progress", 0) or 0),
                     "downloaded": int(entry.get("downloaded", 0) or 0),
                     "total": int(entry.get("total", 0) or 0),
                     "error": entry.get("error", ""),
                 }
-                if entry.get("status") == "done":
-                    done += 1
-                    size += max(0, int(entry.get("bytes") or entry.get("downloaded") or 0))
-        return {"tracks": result, "count": done, "bytes": size}
+            videos, video_done, video_count = self._video_status_locked()
+            return {
+                "tracks": active,
+                "done": done_ids,
+                "count": done,
+                "bytes": size,
+                "videos": videos,
+                "video_done": video_done,
+                "video_count": video_count,
+            }
+
+    # --- видео ---------------------------------------------------------
+    def _videos_locked(self) -> dict[str, Any]:
+        return self.data.setdefault("videos", {})
+
+    def _video_status_locked(self) -> tuple[dict[str, Any], list[int], int]:
+        """Активные загрузки, id готовых видео и их число (как в Android)."""
+        active: dict[str, Any] = {}
+        done_ids: list[int] = []
+        done = 0
+        for key, entry in self._videos_locked().items():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("status") == "done":
+                done += 1
+                try:
+                    done_ids.append(int(key))
+                except (TypeError, ValueError):
+                    pass
+                continue
+            active[key] = {
+                "status": entry.get("status", "none"),
+                "progress": int(entry.get("progress", 0) or 0),
+                "downloaded": int(entry.get("downloaded", 0) or 0),
+                "total": int(entry.get("total", 0) or 0),
+                "error": entry.get("error", ""),
+            }
+        return active, done_ids, done
+
+    def video_entry(self, video_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def done_videos(self) -> list[dict[str, Any]]:
+        with self.lock:
+            result = [
+                dict(entry)
+                for entry in self._videos_locked().values()
+                if isinstance(entry, dict) and entry.get("status") == "done"
+            ]
+        result.sort(key=lambda item: float(item.get("added_at") or 0), reverse=True)
+        return result
+
+    def video_count(self) -> int:
+        with self.lock:
+            return sum(
+                1 for entry in self._videos_locked().values()
+                if isinstance(entry, dict) and entry.get("status") == "done"
+            )
+
+    def begin_video(self, video: dict[str, Any], ext: str) -> bool:
+        try:
+            video_id = int(video.get("id") or 0)
+        except (TypeError, ValueError):
+            return False
+        if video_id <= 0:
+            return False
+        now = time.time()
+        with self.lock:
+            videos = self._videos_locked()
+            key = str(video_id)
+            existing = videos.get(key)
+            if isinstance(existing, dict) and existing.get("status") == "done":
+                return False
+            entry: dict[str, Any] = {}
+            for field in self.VIDEO_FIELDS:
+                if field in video:
+                    entry[field] = video[field]
+            entry.setdefault("title", str(video.get("filename") or "Видео"))
+            entry.setdefault("channel", "")
+            entry.setdefault("source_url", str(video.get("download_url") or ""))
+            entry.setdefault("thumbnail", str(video.get("thumbnail") or ""))
+            try:
+                entry["duration"] = float(video.get("duration") or 0)
+                entry["size"] = int(video.get("size") or 0)
+            except (TypeError, ValueError):
+                entry["duration"] = 0.0
+                entry["size"] = 0
+            entry.update({
+                "id": video_id,
+                "ext": _safe_video_ext(ext),
+                "status": "queued",
+                "progress": 0,
+                "downloaded": 0,
+                "total": int(video.get("size") or 0),
+                "bytes": 0,
+                "error": "",
+                "mime": "",
+                "video_file": "",
+                "remote_video": str(video.get("download_url") or ""),
+                "play_count": int(existing.get("play_count", 0)) if isinstance(existing, dict) else 0,
+                "last_played": float(existing.get("last_played", 0)) if isinstance(existing, dict) else 0.0,
+                "added_at": float(existing.get("added_at", 0)) if isinstance(existing, dict) else now,
+            })
+            videos[key] = entry
+            if not self.batching:
+                self._save_locked()
+            return True
+
+    def mark_downloading_video(self, video_id: int) -> None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["status"] = "downloading"
+            entry["error"] = ""
+            self._save_locked()
+
+    def set_progress_video(self, video_id: int, downloaded: int, total: int) -> None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["downloaded"] = max(0, int(downloaded))
+            entry["total"] = max(0, int(total))
+            entry["progress"] = (
+                min(100, int(round(downloaded * 100.0 / total))) if total > 0 else -1
+            )
+
+    def complete_video(self, video_id: int, video_file: str, size: int, mime: str) -> None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            if not isinstance(entry, dict):
+                return
+            entry.update({
+                "status": "done",
+                "progress": 100,
+                "downloaded": int(size),
+                "total": int(size),
+                "bytes": int(size),
+                "error": "",
+                "video_file": video_file or "",
+                "mime": mime or "video/mp4",
+                "finished_at": time.time(),
+            })
+            self._save_locked()
+
+    def fail_video(self, video_id: int, message: str) -> None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["status"] = "error"
+            entry["error"] = message or "Не удалось скачать"
+            entry["progress"] = 0
+            self._save_locked()
+
+    def remove_video(self, video_id: int) -> None:
+        video_id = int(video_id)
+        with self.lock:
+            entry = self._videos_locked().pop(str(video_id), None)
+            self._save_locked()
+        if isinstance(entry, dict):
+            path = self.file_for(entry.get("video_file"), self.video_dir)
+            if path is not None:
+                path.unlink(missing_ok=True)
+        for part in self.video_dir.glob(f"{video_id}.*.part"):
+            part.unlink(missing_ok=True)
+
+    def record_video_play(self, video_id: int) -> None:
+        with self.lock:
+            entry = self._videos_locked().get(str(int(video_id)))
+            if not isinstance(entry, dict):
+                return
+            entry["play_count"] = int(entry.get("play_count", 0)) + 1
+            entry["last_played"] = time.time()
+            self._save_locked()
+
+    def video_part_path(self, video_id: int, ext: str) -> Path:
+        return self.video_dir / f"{int(video_id)}.{_safe_video_ext(ext)}.part"
+
+    def video_target_path(self, video_id: int, ext: str) -> Path:
+        return self.video_dir / f"{int(video_id)}.{_safe_video_ext(ext)}"
+
+    def video_path(self, video_id: int) -> Path | None:
+        entry = self.video_entry(video_id)
+        if not entry or entry.get("status") != "done":
+            return None
+        path = self.file_for(entry.get("video_file"), self.video_dir)
+        return path if path and path.is_file() else None
+
+    def video_mime(self, video_id: int) -> str:
+        entry = self.video_entry(video_id) or {}
+        mime = str(entry.get("mime") or "")
+        if mime:
+            return mime
+        return mimetypes.guess_type(str(entry.get("video_file") or ""))[0] or "video/mp4"
 
 
 # ---------------------------------------------------------------------------
@@ -484,8 +729,9 @@ class Downloader:
                  cookie_provider=None) -> None:
         self.store = store
         self.lock = threading.RLock()
-        self.jobs: dict[int, Future[None]] = {}
-        self.cancelled: set[int] = set()
+        # Ключи треков — int, ключи видео — "video:<id>": id не пересекаются.
+        self.jobs: dict[int | str, Future[None]] = {}
+        self.cancelled: set[int | str] = set()
         self.cookie_provider = cookie_provider or (lambda: "")
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mymusic-dl")
 
@@ -502,6 +748,44 @@ class Downloader:
         finally:
             self.store.end_batch()
         return started
+
+    def download_video(self, video: dict[str, Any]) -> bool:
+        return self._enqueue_video(video)
+
+    def download_videos(self, videos: list[dict[str, Any]]) -> int:
+        started = 0
+        self.store.begin_batch()
+        try:
+            for video in videos:
+                if self._enqueue_video(video):
+                    started += 1
+        finally:
+            self.store.end_batch()
+        return started
+
+    def _enqueue_video(self, video: dict[str, Any]) -> bool:
+        try:
+            video_id = int(video.get("id") or 0)
+        except (TypeError, ValueError):
+            return False
+        download_url = str(video.get("download_url") or "")
+        if video_id <= 0 or not download_url:
+            return False
+        ext = str(video.get("ext") or "").strip()
+        if not ext:
+            ext = Path(urlparse(download_url).path).suffix.lower().lstrip(".")
+        ext = _safe_video_ext(ext)
+        job_key = f"video:{video_id}"
+        with self.lock:
+            if job_key in self.jobs:
+                return False
+            if not self.store.begin_video(video, ext):
+                return False
+            self.cancelled.discard(job_key)
+            future = self.pool.submit(self._run_video, dict(video), video_id,
+                                      download_url, ext)
+            self.jobs[job_key] = future
+        return True
 
     def _enqueue(self, track: dict[str, Any]) -> bool:
         try:
@@ -537,25 +821,35 @@ class Downloader:
                 future.cancel()
         self.store.remove(track_id)
 
+    def remove_video(self, video_id: int) -> None:
+        job_key = f"video:{int(video_id)}"
+        with self.lock:
+            future = self.jobs.pop(job_key, None)
+            if future is not None:
+                self.cancelled.add(job_key)
+                future.cancel()
+        self.store.remove_video(video_id)
+
     def remove_all(self) -> None:
         with self.lock:
-            for track_id, future in self.jobs.items():
-                self.cancelled.add(track_id)
+            # Ключи int (треки) и "video:<id>" (видео) отменяются одинаково.
+            for key, future in self.jobs.items():
+                self.cancelled.add(key)
                 future.cancel()
             self.jobs.clear()
         self.store.clear_all()
 
     def shutdown(self) -> None:
         with self.lock:
-            for track_id, future in self.jobs.items():
-                self.cancelled.add(track_id)
+            for key, future in self.jobs.items():
+                self.cancelled.add(key)
                 future.cancel()
             self.jobs.clear()
         self.pool.shutdown(wait=False, cancel_futures=True)
 
-    def _is_cancelled(self, track_id: int) -> bool:
+    def _is_cancelled(self, job_key: int | str) -> bool:
         with self.lock:
-            return track_id in self.cancelled
+            return job_key in self.cancelled
 
     def _run(self, track: dict[str, Any], track_id: int, audio_url: str, ext: str) -> None:
         audio_part = self.store.audio_part_path(track_id, ext)
@@ -566,7 +860,9 @@ class Downloader:
         try:
             self.store.mark_downloading(track_id)
             hint = int(track.get("file_size") or 0)
-            size, mime = self._fetch(audio_url, audio_part, track_id, True, hint)
+            size, mime = self._fetch(audio_url, audio_part, track_id, True, hint,
+                                     lambda: self._is_cancelled(track_id),
+                                     self.store.set_progress)
             if self._is_cancelled(track_id):
                 audio_part.unlink(missing_ok=True)
                 return
@@ -578,7 +874,9 @@ class Downloader:
                 cover_part = self.store.cover_part_path(track_id)
                 cover_target = self.store.cover_target_path(track_id)
                 try:
-                    _, cover_mime = self._fetch(cover_url, cover_part, track_id, False, 0)
+                    _, cover_mime = self._fetch(cover_url, cover_part, track_id, False, 0,
+                                                lambda: self._is_cancelled(track_id),
+                                                self.store.set_progress)
                     cover_target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(cover_part, cover_target)
                     cover_file = cover_target.name
@@ -606,8 +904,38 @@ class Downloader:
                 self.jobs.pop(track_id, None)
                 self.cancelled.discard(track_id)
 
+    def _run_video(self, video: dict[str, Any], video_id: int, url: str, ext: str) -> None:
+        part = self.store.video_part_path(video_id, ext)
+        target = self.store.video_target_path(video_id, ext)
+        key = f"video:{video_id}"
+        try:
+            self.store.mark_downloading_video(video_id)
+            hint = int(video.get("size") or 0)
+            size, mime = self._fetch(url, part, video_id, True, hint,
+                                     lambda: self._is_cancelled(key),
+                                     self.store.set_progress_video)
+            if self._is_cancelled(key):
+                part.unlink(missing_ok=True)
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part, target)
+            if self._is_cancelled(key) or self.store.video_entry(video_id) is None:
+                target.unlink(missing_ok=True)
+                return
+            self.store.complete_video(video_id, target.name, size, mime)
+        except DownloadCancelled:
+            part.unlink(missing_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            if not self._is_cancelled(key):
+                self.store.fail_video(video_id, _describe_error(exc))
+        finally:
+            with self.lock:
+                self.jobs.pop(key, None)
+                self.cancelled.discard(key)
+
     def _fetch(self, address: str, target: Path, track_id: int,
-               report: bool, hint: int) -> tuple[int, str]:
+               report: bool, hint: int,
+               is_cancelled=None, on_progress=None) -> tuple[int, str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         existing = target.stat().st_size if target.exists() else 0
         headers = {
@@ -648,7 +976,7 @@ class Downloader:
             mode = "ab" if append else "wb"
             with open(target, mode) as handle:
                 while True:
-                    if self._is_cancelled(track_id):
+                    if is_cancelled() if is_cancelled else self._is_cancelled(track_id):
                         raise DownloadCancelled()
                     chunk = response.read(65536)
                     if not chunk:
@@ -657,7 +985,10 @@ class Downloader:
                     written += len(chunk)
                     now = time.monotonic()
                     if report and now - last_report > 0.35:
-                        self.store.set_progress(track_id, written, total)
+                        if on_progress is not None:
+                            on_progress(track_id, written, total)
+                        else:
+                            self.store.set_progress(track_id, written, total)
                         last_report = now
             return written, mime
 
@@ -673,7 +1004,7 @@ def serialize_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "id", "title", "artist", "album", "album_artist", "genre", "year",
         "track_no", "disc_no", "duration", "bpm", "energy", "danceability",
         "valence", "brightness", "loudness", "key_index", "key_mode", "key",
-        "play_count", "last_played", "added_at",
+        "play_count", "completed_plays", "last_played", "skip_count", "added_at",
     ):
         if field in entry:
             track[field] = entry[field]
@@ -681,6 +1012,7 @@ def serialize_entry(entry: dict[str, Any]) -> dict[str, Any]:
     track["cover_url"] = f"/api/cover/{cover}" if cover else ""
     track["audio_url"] = f"/api/audio/{int(entry.get('id') or 0)}"
     track["liked"] = bool(entry.get("liked", False))
+    track["disliked"] = bool(entry.get("disliked", False))
     track["ext"] = str(entry.get("ext") or "")
     track["file_size"] = int(entry.get("bytes") or entry.get("downloaded") or 0)
     track["offline"] = True
@@ -697,6 +1029,23 @@ def summarize_track(track: dict[str, Any]) -> dict[str, Any]:
         "cover_url": track.get("cover_url", ""),
         "audio_url": track.get("audio_url", ""),
         "liked": bool(track.get("liked", False)),
+        "disliked": bool(track.get("disliked", False)),
+    }
+
+
+def serialize_video_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    video_id = int(entry.get("id") or 0)
+    return {
+        "id": video_id,
+        "title": str(entry.get("title") or "Видео"),
+        "channel": str(entry.get("channel") or ""),
+        "source_url": str(entry.get("source_url") or ""),
+        "duration": float(entry.get("duration") or 0),
+        "size": int(entry.get("size") or 0),
+        "thumbnail": str(entry.get("thumbnail") or ""),
+        "added_at": float(entry.get("added_at") or 0),
+        "play_count": int(entry.get("play_count") or 0),
+        "last_played": entry.get("last_played"),
     }
 
 
@@ -735,6 +1084,20 @@ def _scan_state(store: OfflineStore) -> dict[str, Any]:
     }
 
 
+def _query_names(query: dict[str, list[str]], key: str) -> list[str]:
+    """Список имён из query: JSON-массив или строка через запятую."""
+    raw = ((query.get(key) or [""])[0] or "").strip()
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+    except (TypeError, ValueError):
+        pass
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 def _wave_tracks(store: OfflineStore, query: dict[str, list[str]]) -> dict[str, Any]:
     try:
         limit = min(50, max(1, int((query.get("limit") or ["20"])[0])))
@@ -747,20 +1110,84 @@ def _wave_tracks(store: OfflineStore, query: dict[str, list[str]]) -> dict[str, 
     except ValueError:
         seed_id = 0
 
-    entries = [e for e in store.done_entries() if int(e.get("id") or 0) not in exclude]
+    blocked_artists = {name.lower() for name in _query_names(query, "not_artists")}
+    blocked_genres = {name.lower() for name in _query_names(query, "not_genres")}
+
+    entries = []
+    for entry in store.done_entries():
+        if int(entry.get("id") or 0) in exclude:
+            continue
+        if blocked_artists and str(entry.get("artist") or "").strip().lower() in blocked_artists:
+            continue
+        if blocked_genres:
+            genres = {
+                part.strip().lower()
+                for part in re.split(r"[,;/]", str(entry.get("genre") or ""))
+                if part.strip()
+            }
+            if genres & blocked_genres:
+                continue
+        entries.append(entry)
     if not entries:
         return {"seed": None, "tracks": []}
 
     seed = next((e for e in entries if int(e.get("id") or 0) == seed_id), None)
     candidates = [e for e in entries if seed is None or int(e.get("id") or 0) != seed_id]
+    def affinity(entry: dict[str, Any]) -> float:
+        plays = int(entry.get("play_count") or 0)
+        completed = int(entry.get("completed_plays") or 0)
+        skips = int(entry.get("skip_count") or 0)
+        confidence = 0.1 if plays <= 0 else min(1.0, 0.2 * plays)
+        explicit = (1.0 if entry.get("liked") else 0.0) - (1.0 if entry.get("disliked") else 0.0)
+        implicit = ((completed / plays) - (skips / (plays + skips)) * 0.5) if plays > 0 else 0.0
+        rep = max(-1.0, min(1.0, (explicit * 0.7 + implicit * 0.3) * confidence))
+        return 1.0 + 0.5 * rep if rep >= 0 else max(0.15, 1.0 + 0.85 * rep)
+
     if seed is not None:
-        candidates.sort(key=lambda item: _similarity(seed, item))
+        candidates.sort(key=lambda item: _similarity(seed, item) / affinity(item))
     else:
-        random.shuffle(candidates)
+        weighted = [(random.random() ** (1.0 / max(0.15, affinity(item))), item)
+                    for item in candidates]
+        weighted.sort(key=lambda pair: pair[0], reverse=True)
+        candidates = [item for _, item in weighted]
 
     return {
         "seed": seed_id if seed is not None else None,
         "tracks": [serialize_entry(entry) for entry in candidates[:limit]],
+    }
+
+
+def _wave_filters(store: OfflineStore) -> dict[str, Any]:
+    """Все исполнители и жанры скачанной музыки для фильтра волны."""
+    artist_counts: dict[str, int] = {}
+    artist_names: dict[str, str] = {}
+    genre_counts: dict[str, int] = {}
+    genre_names: dict[str, str] = {}
+    for entry in store.done_entries():
+        artist = str(entry.get("artist") or "").strip()
+        if artist:
+            key = artist.lower()
+            artist_names.setdefault(key, artist)
+            artist_counts[key] = artist_counts.get(key, 0) + 1
+        seen: set[str] = set()
+        for part in re.split(r"[,;/]", str(entry.get("genre") or "")):
+            name = part.strip()
+            key = name.lower()
+            if not name or key in seen:
+                continue
+            seen.add(key)
+            genre_names.setdefault(key, name)
+            genre_counts[key] = genre_counts.get(key, 0) + 1
+
+    def items(counts: dict[str, int], names: dict[str, str]) -> list[dict[str, Any]]:
+        return [
+            {"name": names.get(name, name), "count": count}
+            for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        ]
+
+    return {
+        "artists": items(artist_counts, artist_names),
+        "genres": items(genre_counts, genre_names),
     }
 
 
@@ -790,9 +1217,14 @@ def offline_bootstrap(store: OfflineStore) -> dict[str, Any]:
         if genre:
             genre_groups.setdefault(genre, []).append(track)
 
+    newest = sorted(tracks, key=lambda item: float(item.get("added_at") or 0),
+                    reverse=True)[:20]
     collections = [
+        collection_payload("new", "Новое",
+                           f"Последние {len(newest)} новых треков — оцените, что нравится",
+                           newest, 4),
         collection_payload("offline:all", "Скачанное",
-                           "Музыка на компьютере — доступна без сервера", tracks, 4)
+                           "Музыка на компьютере — доступна без сервера", tracks, 4),
     ]
     if liked:
         collections.append(
@@ -833,6 +1265,7 @@ def offline_bootstrap(store: OfflineStore) -> dict[str, Any]:
         "recent": recent,
         "artists": artists[:12],
         "liked_ids": [int(track.get("id") or 0) for track in liked],
+        "disliked_ids": [int(track.get("id") or 0) for track in tracks if track.get("disliked")],
         "continuation": continuation,
         "offline": True,
     }
@@ -875,7 +1308,13 @@ def offline_track_details(store: OfflineStore, track_id: int) -> dict[str, Any] 
 
 
 def offline_collection(store: OfflineStore, key: str) -> dict[str, Any] | None:
-    if key == "offline:all":
+    if key == "new":
+        title = "Новое"
+        description = "Последние добавленные треки — оцените, что нравится"
+        entries = sorted(store.done_entries(),
+                         key=lambda item: float(item.get("added_at") or 0),
+                         reverse=True)[:20]
+    elif key == "offline:all":
         title, description, entries = "Скачанное", "Музыка на компьютере", store.done_entries()
     elif key == "offline:liked":
         title = "Любимое офлайн"
@@ -1076,6 +1515,28 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path == "/api/local/remove-video":
+            body = self.read_json()
+            try:
+                video_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                video_id = 0
+            self.app.downloader.remove_video(video_id)
+            self.send_json(self.status_payload())
+            return
+        if path.startswith("/api/local/"):
+            self.send_error_json(404, "not found")
+            return
+        if self.app.is_offline():
+            if path.startswith("/api/videos/"):
+                self.handle_offline_delete(path)
+                return
+            self.send_error_json(503, "Сервер недоступен в офлайн-режиме")
+            return
+        self.proxy("DELETE")
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
@@ -1116,12 +1577,39 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 "offline": self.app.is_offline(),
                 "server": self.app.remote(),
             })
+        elif path == "/local/tracks":
+            self.send_json({"tracks": self.local_tracks_payload()})
+        elif path.startswith("/local/audio/"):
+            try:
+                track_id = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_error_json(400, "bad id")
+                return
+            target = self.app.store.audio_path(track_id)
+            if target is None:
+                self.send_error_json(404, "file missing")
+            else:
+                self.serve_file_range(target, self.app.store.audio_mime(track_id))
+        elif path.startswith("/local/cover/"):
+            self.serve_stored_cover(path[len("/local/cover/"):])
         elif path == "/local/test":
             url = (query.get("url") or [""])[0] or self.app.remote()
             ok, message = check_remote(url)
             self.send_json({"ok": ok, "url": url, "message": message})
         else:
             self.send_error_json(404, "not found")
+
+    def local_tracks_payload(self) -> list[dict[str, Any]]:
+        tracks = []
+        for entry in self.app.store.done_entries():
+            track = serialize_entry(entry)
+            track["local"] = True
+            track["imported"] = bool(entry.get("imported", False))
+            if track.get("cover_url"):
+                track["cover_url"] = "/local/cover/" + str(entry.get("cover_file") or "")
+            track["audio_url"] = f"/local/audio/{int(entry.get('id') or 0)}"
+            tracks.append(track)
+        return tracks
 
     def handle_local_post(self, path: str) -> None:
         body = self.read_json()
@@ -1142,6 +1630,53 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 return
             self.app.downloader.remove(track_id)
             self.send_json(self.status_payload())
+        elif path == "/local/download-video":
+            video = body.get("video")
+            if not isinstance(video, dict) and body.get("id") is not None:
+                video = body
+            if not isinstance(video, dict):
+                self.send_error_json(400, "video expected")
+                return
+            self.app.downloader.download_video(video)
+            self.send_json(self.status_payload())
+        elif path == "/local/remove-video":
+            try:
+                video_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                self.send_error_json(400, "bad id")
+                return
+            self.app.downloader.remove_video(video_id)
+            self.send_json(self.status_payload())
+        elif path == "/local/set-liked":
+            try:
+                track_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+            self.app.store.set_liked(track_id, bool(body.get("liked")))
+            self.send_json({"ok": True})
+        elif path == "/local/set-disliked":
+            try:
+                track_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+            self.app.store.set_disliked(track_id, bool(body.get("disliked")))
+            self.send_json({"ok": True})
+        elif path == "/local/record-play":
+            try:
+                track_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+            if body.get("finish"):
+                self.app.store.finish_play(track_id, bool(body.get("completed")))
+            else:
+                self.app.store.record_play(track_id)
+            self.send_json({"ok": True})
+        elif path == "/local/record-skip":
+            try:
+                self.app.store.record_skip(int(body.get("id") or 0))
+            except (TypeError, ValueError):
+                pass
+            self.send_json({"ok": True})
         elif path == "/local/remove-all":
             self.app.downloader.remove_all()
             self.send_json(self.status_payload())
@@ -1189,6 +1724,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 self.send_json(data)
         elif path == "/api/wave":
             self.send_json(_wave_tracks(store, query))
+        elif path == "/api/wave/filters":
+            self.send_json(_wave_filters(store))
         elif path == "/api/collection" or path.startswith("/api/collection/"):
             key = (query.get("key") or [""])[0]
             if path.startswith("/api/collection/"):
@@ -1200,6 +1737,28 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 self.send_json(data)
         elif path == "/api/scan":
             self.send_json({"scan": _scan_state(store)})
+        elif path == "/api/videos":
+            videos = [serialize_video_entry(v) for v in store.done_videos()]
+            self.send_json({"items": videos, "total": len(videos)})
+        elif path.startswith("/api/video/") and path.endswith("/play"):
+            try:
+                video_id = int(path.rsplit("/", 2)[-2])
+            except ValueError:
+                self.send_error_json(400, "bad id")
+                return
+            store.record_video_play(video_id)
+            self.send_json({"ok": True})
+        elif path.startswith("/api/video/"):
+            try:
+                video_id = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_error_json(400, "bad id")
+                return
+            target = store.video_path(video_id)
+            if target is None:
+                self.send_error_json(404, "file missing")
+            else:
+                self.serve_file_range(target, store.video_mime(video_id))
         elif path.startswith("/api/cover/"):
             self.serve_stored_cover(path[len("/api/cover/"):])
         elif path.startswith("/api/audio/"):
@@ -1227,9 +1786,21 @@ class DesktopHandler(BaseHTTPRequestHandler):
             liked = bool(body.get("liked"))
             store.set_liked(track_id, liked)
             self.send_json({"ok": True, "id": track_id, "liked": liked})
+        elif path == "/api/dislike":
+            try:
+                track_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+            disliked = bool(body.get("disliked"))
+            store.set_disliked(track_id, disliked)
+            self.send_json({"ok": True, "id": track_id, "disliked": disliked})
         elif path == "/api/play":
             try:
-                store.record_play(int(body.get("id") or 0))
+                track_id = int(body.get("id") or 0)
+                if body.get("finish"):
+                    store.finish_play(track_id, bool(body.get("completed")))
+                else:
+                    store.record_play(track_id)
             except (TypeError, ValueError):
                 pass
             self.send_json({"ok": True})
@@ -1243,6 +1814,18 @@ class DesktopHandler(BaseHTTPRequestHandler):
             self.send_json({"started": False, "scan": _scan_state(store)})
         else:
             self.send_error_json(404, "not found")
+
+    def handle_offline_delete(self, path: str) -> None:
+        if path.startswith("/api/videos/"):
+            try:
+                video_id = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_error_json(400, "bad id")
+                return
+            self.app.downloader.remove_video(video_id)
+            self.send_json({"ok": True})
+            return
+        self.send_error_json(404, "not found")
 
     # --- прокси к серверу ----------------------------------------------
     def proxy(self, method: str) -> None:
@@ -1352,6 +1935,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 "offline": self.app.is_offline(),
                 "server": self.app.remote(),
                 "status": self.app.store.status_payload(),
+                "local_tracks": self.local_tracks_payload(),
             }
             inject = (
                 "<script>window.__MYMUSIC_DESKTOP__="
@@ -1525,16 +2109,29 @@ def settings_html(app: DesktopHTTPServer, first: bool = False, saved: bool = Fal
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffdd55">
 <title>MyMusic — настройки компьютера</title>
+<script src="/settings-theme.js"></script>
 <style>
-  :root {{ color-scheme: dark; --bg:#0a0a0e; --panel:#14141c; --line:#23232e;
-           --text:#f4f4f7; --muted:#9797a6; --accent:#ffdd55; }}
+  :root {{ color-scheme: dark; --bg:#0a0a0e; --bg-soft:#0f0f16; --panel:#14141c;
+           --line:#23232e; --text:#f4f4f7; --muted:#9797a6;
+           --accent:#ffdd55; --accent-ink:#17130a; --accent-bg:rgba(255,221,85,.13);
+           --accent-glow:rgba(255,221,85,.14); --accent-line:rgba(255,221,85,.30); }}
+  html[data-theme="ocean"] {{ --bg:#081018; --bg-soft:#0d1823; --panel:#12202e;
+           --line:#1d3448; --text:#eef7ff; --muted:#93a9bd; --accent:#67d4ff;
+           --accent-ink:#041821; }}
+  html[data-theme="violet"] {{ --bg:#100d16; --bg-soft:#17131f; --panel:#1d1828;
+           --line:#332a45; --text:#f7f3ff; --muted:#aaa0be; --accent:#c79bff;
+           --accent-ink:#1a1024; }}
+  html[data-theme="light"] {{ color-scheme: light; --bg:#f5f3ee; --bg-soft:#ece8e0;
+           --panel:#ffffff; --line:#d8d1c4; --text:#1f1d19; --muted:#666055;
+           --accent:#d69a00; --accent-ink:#2a1f00; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; min-height:100vh; background:radial-gradient(900px 500px at 20% 0%, rgba(255,221,85,.08), transparent 60%), var(--bg);
+  body {{ margin:0; min-height:100vh; background:radial-gradient(900px 500px at 20% 0%, var(--accent-glow), transparent 60%), var(--bg);
          color:var(--text); font-family:"Inter","Segoe UI",system-ui,sans-serif; font-size:14px; }}
   .wrap {{ max-width:760px; margin:0 auto; padding:40px 22px 70px; }}
   .brand {{ display:flex; align-items:center; gap:12px; margin-bottom:26px; }}
-  .mark {{ width:44px; height:44px; border-radius:12px; background:var(--accent); color:#17130a;
+  .mark {{ width:44px; height:44px; border-radius:12px; background:var(--accent); color:var(--accent-ink);
            display:grid; place-items:center; font-size:24px; font-weight:800; }}
   .brand b {{ font-size:17px; display:block; }}
   .brand span {{ color:var(--muted); font-size:12px; }}
@@ -1550,21 +2147,21 @@ def settings_html(app: DesktopHTTPServer, first: bool = False, saved: bool = Fal
   .pill.offline {{ background:rgba(255,221,85,.14); color:var(--accent); }}
   form.panel {{ background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px; margin-bottom:18px; }}
   label {{ display:block; font-weight:650; margin-bottom:7px; }}
-  input[type=text] {{ width:100%; padding:12px 14px; border-radius:10px; border:1px solid #2c2c39;
-                       background:#0f0f16; color:var(--text); font:inherit; outline:none; }}
+  input[type=text] {{ width:100%; padding:12px 14px; border-radius:10px; border:1px solid var(--line);
+                       background:var(--bg-soft); color:var(--text); font:inherit; outline:none; }}
   input[type=text]:focus {{ border-color:var(--accent); }}
   .hint {{ color:var(--muted); font-size:12px; line-height:1.5; margin:8px 0 0; }}
   .actions {{ display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; }}
   button, .btn {{ border:0; border-radius:10px; padding:11px 16px; font:inherit; font-weight:650;
                   cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:7px; }}
-  .primary {{ background:var(--accent); color:#17130a; }}
-  .ghost {{ background:#1d1d27; color:var(--text); border:1px solid #2c2c39; }}
+  .primary {{ background:var(--accent); color:var(--accent-ink); }}
+  .ghost {{ background:var(--bg-soft); color:var(--text); border:1px solid var(--line); }}
   .danger {{ background:rgba(255,107,129,.12); color:#ff9aa9; border:1px solid rgba(255,107,129,.3); }}
-  .notice {{ background:rgba(255,221,85,.08); border:1px solid rgba(255,221,85,.22);
+  .notice {{ background:var(--accent-bg); border:1px solid var(--accent-line);
              border-radius:12px; padding:14px 16px; line-height:1.55; margin-bottom:18px; }}
   .notice.ok {{ background:rgba(74,222,128,.08); border-color:rgba(74,222,128,.25); }}
   .notice.bad {{ background:rgba(255,107,129,.08); border-color:rgba(255,107,129,.28); }}
-  code {{ background:#1b1b25; border:1px solid #2a2a36; border-radius:6px; padding:2px 6px;
+  code {{ background:var(--bg-soft); border:1px solid var(--line); border-radius:6px; padding:2px 6px;
           font-size:12px; word-break:break-all; }}
   .result {{ margin-top:12px; font-size:12.5px; color:var(--muted); }}
   .result.ok {{ color:#7ee2a1; }}
@@ -1601,6 +2198,7 @@ def settings_html(app: DesktopHTTPServer, first: bool = False, saved: bool = Fal
     <div class="actions">
       <button class="primary" type="submit">Сохранить</button>
       <button class="ghost" type="button" id="test-btn">Проверить связь</button>
+      <a class="ghost btn" id="appearance-link" href="/?appearance=1">Темы и оформление</a>
       <a class="ghost btn" id="open-player" href="/">Открыть плеер</a>
     </div>
     <div class="result" id="test-result"></div>
@@ -1667,6 +2265,23 @@ def settings_html(app: DesktopHTTPServer, first: bool = False, saved: bool = Fal
       if (window.opener && !window.opener.closed) {{
         event.preventDefault();
         window.close();
+      }}
+    }});
+  }}
+
+  const appearanceLink = document.getElementById('appearance-link');
+  if (appearanceLink) {{
+    appearanceLink.addEventListener('click', (event) => {{
+      // Если настройки открыты поверх плеера, показываем темы в самом плеере.
+      if (window.opener && !window.opener.closed) {{
+        try {{
+          if (typeof window.opener.mymusicOpenAppearance === 'function') {{
+            event.preventDefault();
+            window.opener.mymusicOpenAppearance();
+            window.opener.focus();
+            window.close();
+          }}
+        }} catch (error) {{ /* откроем страницу плеера обычным переходом */ }}
       }}
     }});
   }}
@@ -1766,13 +2381,23 @@ def run(server: str | None = None, port: int = 0, data: str | None = None,
             url = f"http://127.0.0.1:{listen_port}/"
             print(f"MyMusic уже запущен: {url}")
             if want_window:
-                # Уже работающее окно покажет себя само; если это был
-                # бесоконный экземпляр — откроем новое окно.
-                if desktop_app.activate_existing():
+                # Gtk.Application с тем же application_id сам активирует окно
+                # уже запущенного экземпляра. Отдельный activate_existing()
+                # здесь не нужен: он оставлял зарегистрированный D-Bus-путь
+                # в этом же процессе, из-за чего новое окно не открывалось,
+                # если старый экземпляр работал без окна (без DISPLAY).
+                try:
+                    return desktop_app.run(
+                        url,
+                        icon_source=config.PROJECT_DIR / "desktop" / "mymusic.svg",
+                        profile_dir=default_data_dir() / "webkit",
+                        cache_dir=cache_dir() / "webkit",
+                    )
+                except Exception as error:  # noqa: BLE001 — GUI может быть недоступен
+                    print(f"MyMusic: окно не открылось ({error}); открываю в браузере.",
+                          file=sys.stderr)
+                    open_browser(url)
                     return 0
-                desktop_app.run(url, icon_source=config.PROJECT_DIR / "desktop" / "mymusic.svg",
-                                profile_dir=default_data_dir() / "webkit",
-                                cache_dir=cache_dir() / "webkit")
             elif ui == "browser":
                 open_browser(url)
             return 0

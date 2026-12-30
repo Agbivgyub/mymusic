@@ -8,8 +8,8 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
 OUT="$ROOT/build"
 # Переопределения для вариантов сборки (другой package id, версия, имя файла).
 APP="${MYMUSIC_APP_DIR:-$ROOT/app/src/main}"
-VERSION_CODE="${VERSION_CODE:-100}"
-VERSION_NAME="${VERSION_NAME:-1.3}"
+VERSION_CODE="${VERSION_CODE:-112}"
+VERSION_NAME="${VERSION_NAME:-1.12}"
 OUT_APK="${OUT_APK:-$ROOT/MyMusic.apk}"
 
 if [ ! -d "$SDK" ]; then
@@ -123,6 +123,34 @@ fi
 
 "$APKSIGNER" verify "$OUT_APK"
 rm -rf "$OUT"
+
+# Метаданные для обновления из приложения: сервер отдаёт их по
+# /api/app/version, а сам APK — по /api/app/apk. В телефоне установка
+# запускается штатным установщиком Android.
+python3 - "$OUT_APK" "$VERSION_CODE" "$VERSION_NAME" "${UPDATE_NOTES:-}" <<'PY'
+import hashlib
+import json
+import os
+import sys
+import time
+
+apk, code, name, notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+apk = os.path.abspath(apk)
+meta = {
+    "versionCode": int(code),
+    "versionName": name,
+    "file": os.path.basename(apk),
+    "size": os.path.getsize(apk),
+    "sha256": hashlib.sha256(open(apk, "rb").read()).hexdigest(),
+    "builtAt": int(time.time()),
+    "notes": notes,
+}
+target = os.path.join(os.path.dirname(apk), "update.json")
+with open(target, "w", encoding="utf-8") as handle:
+    json.dump(meta, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+print("Метаданные обновления:", target)
+PY
 
 echo
 echo "Готово: $OUT_APK"

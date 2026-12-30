@@ -89,6 +89,18 @@ public final class OfflineDownloader {
         }
     }
 
+    public boolean isVideoDownloading(long id) {
+        synchronized (this) {
+            return jobs.containsKey(videoKey(id));
+        }
+    }
+
+    /** Видео-задания живут в том же пуле, но под отдельными ключами. */
+    private static long videoKey(long id) {
+        // Audio ids are positive; negative keys keep the two job spaces apart.
+        return -Math.abs(id);
+    }
+
     public void download(JSONObject track) {
         if (enqueue(track)) {
             notifyChanged();
@@ -121,6 +133,85 @@ public final class OfflineDownloader {
             store.endBatch();
         }
         if (changed) {
+            notifyChanged();
+        }
+    }
+
+    /** Ставит в очередь скачивание видео «на устройство». */
+    public void downloadVideo(JSONObject video) {
+        long id = video.optLong("id", 0);
+        String url = video.optString("download_url", "");
+        if (id <= 0 || url.isEmpty()) {
+            return;
+        }
+        if (store.videoJson(id) != null) {
+            return;
+        }
+        String ext = video.optString("ext", "mp4");
+        if (ext.isEmpty()) {
+            ext = "mp4";
+        }
+        synchronized (this) {
+            long key = videoKey(id);
+            if (jobs.containsKey(key)) {
+                return;
+            }
+            if (!store.beginVideo(video, ext)) {
+                return;
+            }
+            cancelled.remove(key);
+            final String finalExt = ext;
+            final String cookie = cookieFor(url);
+            Future<?> future = pool.submit(
+                    () -> runVideo(video, id, url, finalExt, cookie));
+            jobs.put(key, future);
+        }
+        notifyChanged();
+    }
+
+    public void removeVideo(long id) {
+        synchronized (this) {
+            long key = videoKey(id);
+            Future<?> future = jobs.remove(key);
+            if (future != null) {
+                cancelled.add(key);
+                future.cancel(true);
+            }
+            store.removeVideo(id);
+        }
+        notifyChanged();
+    }
+
+    private void runVideo(JSONObject video, long id, String url, String ext,
+                          String cookie) {
+        File part = store.videoPartFile(id, ext);
+        File target = store.videoTargetFile(id, ext);
+        try {
+            store.markVideoDownloading(id);
+            notifyChanged();
+            FetchResult result = fetch(url, cookie, "", part,
+                    video.optLong("size", 0), videoKey(id), true, true);
+            if (isCancelled(videoKey(id))) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                return;
+            }
+            replace(part, target);
+            if (isCancelled(videoKey(id)) || store.videoJson(id) == null) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                return;
+            }
+            store.completeVideo(id, target.getName(), target.length(), result.mime);
+        } catch (Exception error) {
+            if (!isCancelled(videoKey(id))) {
+                store.failVideo(id, describe(error));
+            }
+        } finally {
+            synchronized (this) {
+                jobs.remove(videoKey(id));
+                cancelled.remove(videoKey(id));
+            }
             notifyChanged();
         }
     }
@@ -186,6 +277,7 @@ public final class OfflineDownloader {
 
     public void removeAll() {
         synchronized (this) {
+            // clearAll() очищает и аудио, и видео, поэтому отменяем все задания.
             for (Map.Entry<Long, Future<?>> entry : jobs.entrySet()) {
                 cancelled.add(entry.getKey());
                 entry.getValue().cancel(true);
@@ -267,6 +359,13 @@ public final class OfflineDownloader {
     private FetchResult fetch(String address, String cookie, String authToken,
                               File target, long hint, long id, boolean report)
             throws IOException {
+        return fetch(address, cookie, authToken, target, hint, id, report, false);
+    }
+
+    private FetchResult fetch(String address, String cookie, String authToken,
+                              File target, long hint, long id, boolean report,
+                              boolean isVideo)
+            throws IOException {
         File parent = target.getParentFile();
         if (parent != null) {
             //noinspection ResultOfMethodCallIgnored
@@ -323,7 +422,11 @@ public final class OfflineDownloader {
                     long now = System.currentTimeMillis();
                     if (report && now - lastReport > 600) {
                         lastReport = now;
-                        store.setProgress(id, written, total);
+                        if (isVideo) {
+                            store.setVideoProgress(id, written, total);
+                        } else {
+                            store.setProgress(id, written, total);
+                        }
                         notifyChanged();
                     }
                 }
@@ -334,7 +437,11 @@ public final class OfflineDownloader {
                 throw new IOException("Файл скачался не полностью");
             }
             if (report) {
-                store.setProgress(id, target.length(), total > 0 ? total : target.length());
+                if (isVideo) {
+                    store.setVideoProgress(id, target.length(), total > 0 ? total : target.length());
+                } else {
+                    store.setProgress(id, target.length(), total > 0 ? total : target.length());
+                }
             }
             return new FetchResult(mime, target.length());
         } finally {

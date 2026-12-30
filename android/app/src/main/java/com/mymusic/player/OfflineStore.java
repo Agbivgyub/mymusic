@@ -49,6 +49,7 @@ public final class OfflineStore {
     private final File root;
     private final File audioDir;
     private final File coverDir;
+    private final File videoDir;
     private final File metaFile;
     private final JSONObject data;
     private final Object lock = new Object();
@@ -172,6 +173,13 @@ public final class OfflineStore {
         if (writable(music)) {
             return music;
         }
+        // На Android 10+ прямая запись в общую Music может быть запрещена
+        // scoped storage, но там уже могут лежать скачанные/импортированные
+        // файлы (после переустановки или со старой версии). Используем её как
+        // корень для чтения, чтобы не "потерять" музыку.
+        if (hasExistingStore(music)) {
+            return music;
+        }
         // На Android 9 общая Music недоступна без разрешения. Пока его нет,
         // остаёмся во внутренней папке: после выдачи разрешения её содержимое
         // переедет в Music/MyMusic одним переносом.
@@ -179,10 +187,23 @@ public final class OfflineStore {
             return new File(context.getFilesDir(), LEGACY_ROOT);
         }
         File external = externalFallback(context);
-        if (external != null && writable(external)) {
+        if (external != null && (writable(external) || hasExistingStore(external))) {
             return external;
         }
         return new File(context.getFilesDir(), LEGACY_ROOT);
+    }
+
+    private static boolean hasExistingStore(File dir) {
+        if (dir == null || !dir.isDirectory()) {
+            return false;
+        }
+        File meta = new File(dir, META);
+        if (meta.isFile() && meta.length() > 0) {
+            return true;
+        }
+        File audio = new File(dir, "audio");
+        File[] files = audio.listFiles();
+        return files != null && files.length > 0;
     }
 
     private static File externalFallback(Context context) {
@@ -213,11 +234,14 @@ public final class OfflineStore {
         publicStorage = root.equals(publicRoot());
         audioDir = new File(root, "audio");
         coverDir = new File(root, "covers");
+        videoDir = new File(root, "videos");
         metaFile = new File(root, META);
         //noinspection ResultOfMethodCallIgnored
         audioDir.mkdirs();
         //noinspection ResultOfMethodCallIgnored
         coverDir.mkdirs();
+        //noinspection ResultOfMethodCallIgnored
+        videoDir.mkdirs();
 
         JSONObject loaded = null;
         if (metaFile.isFile()) {
@@ -234,6 +258,9 @@ public final class OfflineStore {
         try {
             if (!data.has("tracks") || data.optJSONObject("tracks") == null) {
                 data.put("tracks", new JSONObject());
+            }
+            if (!data.has("videos") || data.optJSONObject("videos") == null) {
+                data.put("videos", new JSONObject());
             }
             data.put("version", 1);
         } catch (JSONException ignored) {
@@ -267,6 +294,7 @@ public final class OfflineStore {
         }
         migrateDir(new File(legacy, "audio"), audioDir);
         migrateDir(new File(legacy, "covers"), coverDir);
+        migrateDir(new File(legacy, "videos"), videoDir);
         File legacyMeta = new File(legacy, META);
         if (legacyMeta.isFile()) {
             migrateMeta(legacyMeta);
@@ -322,6 +350,21 @@ public final class OfflineStore {
                 }
             } else {
                 synchronized (lock) {
+                    saveLocked();
+                }
+            }
+            JSONObject oldVideos = old.optJSONObject("videos");
+            if (oldVideos != null) {
+                synchronized (lock) {
+                    JSONObject current = videosLocked();
+                    Iterator<String> keys = oldVideos.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        JSONObject entry = oldVideos.optJSONObject(key);
+                        if (entry != null && !current.has(key)) {
+                            current.put(key, new JSONObject(entry.toString()));
+                        }
+                    }
                     saveLocked();
                 }
             }
@@ -439,6 +482,32 @@ public final class OfflineStore {
                     File audio = fileFor(entry.optString("audio_file", ""), audioDir);
                     if (audio == null || !audio.isFile() || audio.length() == 0) {
                         tracks.remove(key);
+                        changed = true;
+                    }
+                }
+            }
+            JSONObject videos = videosLocked();
+            keys = videos.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = videos.optJSONObject(key);
+                if (entry == null) {
+                    continue;
+                }
+                String status = entry.optString("status", "");
+                if ("queued".equals(status) || "downloading".equals(status)) {
+                    try {
+                        entry.put("status", "error");
+                        entry.put("error", "Загрузка была прервана");
+                        entry.put("progress", 0);
+                    } catch (JSONException ignored) {
+                        // ignore
+                    }
+                    changed = true;
+                } else if ("done".equals(status)) {
+                    File video = fileFor(entry.optString("video_file", ""), videoDir);
+                    if (video == null || !video.isFile() || video.length() == 0) {
+                        videos.remove(key);
                         changed = true;
                     }
                 }
@@ -612,7 +681,9 @@ public final class OfflineStore {
                     entry.put("cover_file", "");
                     entry.put("cover_mime", "");
                     entry.put("liked", false);
+                    entry.put("disliked", false);
                     entry.put("play_count", 0);
+                    entry.put("completed_plays", 0);
                     entry.put("skip_count", 0);
                     entry.put("last_played", 0);
                     entry.put("added_at", file.lastModified() / 1000.0);
@@ -683,7 +754,7 @@ public final class OfflineStore {
                 continue;
             }
             if (file.isDirectory()) {
-                if ("audio".equals(name) || "covers".equals(name)) {
+                if ("audio".equals(name) || "covers".equals(name) || "videos".equals(name)) {
                     continue;
                 }
                 collectAudio(file, out, depth + 1);
@@ -834,6 +905,19 @@ public final class OfflineStore {
         return tracks;
     }
 
+    private JSONObject videosLocked() {
+        JSONObject videos = data.optJSONObject("videos");
+        if (videos == null) {
+            videos = new JSONObject();
+            try {
+                data.put("videos", videos);
+            } catch (JSONException ignored) {
+                // ignore
+            }
+        }
+        return videos;
+    }
+
     private static JSONObject copy(JSONObject source) {
         if (source == null) {
             return null;
@@ -920,7 +1004,10 @@ public final class OfflineStore {
                 entry.put("liked", existing != null
                         ? existing.optBoolean("liked", track.optBoolean("liked", false))
                         : track.optBoolean("liked", false));
+                entry.put("disliked", existing != null
+                        ? existing.optBoolean("disliked", false) : false);
                 entry.put("play_count", existing != null ? existing.optLong("play_count", 0) : 0);
+                entry.put("completed_plays", existing != null ? existing.optLong("completed_plays", 0) : 0);
                 entry.put("skip_count", existing != null ? existing.optLong("skip_count", 0) : 0);
                 entry.put("last_played", existing != null ? existing.optDouble("last_played", 0) : 0);
                 entry.put("added_at", existing != null
@@ -1048,6 +1135,24 @@ public final class OfflineStore {
 
     public void clearAll() {
         synchronized (lock) {
+            JSONObject videos = videosLocked();
+            Iterator<String> videoKeys = videos.keys();
+            List<String> videoList = new ArrayList<>();
+            while (videoKeys.hasNext()) {
+                videoList.add(videoKeys.next());
+            }
+            for (String key : videoList) {
+                JSONObject entry = videos.optJSONObject(key);
+                if (entry != null) {
+                    File file = fileFor(entry.optString("video_file", ""), videoDir);
+                    if (file != null) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                    }
+                }
+                videos.remove(key);
+            }
+            deleteChildren(videoDir);
             JSONObject tracks = tracksLocked();
             Iterator<String> keys = tracks.keys();
             List<String> list = new ArrayList<>();
@@ -1317,15 +1422,131 @@ public final class OfflineStore {
             }
             try {
                 entry.put("liked", liked);
-                if (markDirty) {
+                if (liked) {
+                    entry.put("disliked", false);
+                    entry.remove("disliked_dirty");
+                }
+                if (markDirty && id > 0) {
                     entry.put("liked_dirty", true);
-                } else {
+                } else if (id > 0) {
                     entry.remove("liked_dirty");
                 }
             } catch (JSONException ignored) {
                 // ignore
             }
             saveLocked();
+        }
+    }
+
+    public void setDisliked(long id, boolean disliked, boolean markDirty) {
+        synchronized (lock) {
+            JSONObject entry = tracksLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("disliked", disliked);
+                if (disliked) {
+                    entry.put("liked", false);
+                    entry.remove("liked_dirty");
+                }
+                if (markDirty && id > 0) {
+                    entry.put("disliked_dirty", true);
+                } else if (id > 0) {
+                    entry.remove("disliked_dirty");
+                }
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            saveLocked();
+        }
+    }
+
+    public String dislikedDirtyJson() {
+        JSONArray items = new JSONArray();
+        synchronized (lock) {
+            JSONObject tracks = tracksLocked();
+            Iterator<String> keys = tracks.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = tracks.optJSONObject(key);
+                if (entry == null || !entry.optBoolean("disliked_dirty", false)) continue;
+                try {
+                    long id = Long.parseLong(key);
+                    if (id > 0) items.put(new JSONObject().put("id", id)
+                            .put("disliked", entry.optBoolean("disliked", false)));
+                } catch (Exception ignored) { }
+            }
+        }
+        return items.toString();
+    }
+
+    public void clearDislikedDirty(String idsJson) {
+        synchronized (lock) {
+            JSONObject tracks = tracksLocked();
+            boolean changed = false;
+            try {
+                JSONArray ids = new JSONArray(idsJson == null ? "[]" : idsJson);
+                for (int i = 0; i < ids.length(); i++) {
+                    long id = ids.optLong(i, 0);
+                    if (id <= 0) continue;
+                    JSONObject entry = tracks.optJSONObject(String.valueOf(id));
+                    if (entry != null && entry.optBoolean("disliked_dirty", false)) {
+                        entry.remove("disliked_dirty");
+                        changed = true;
+                    }
+                }
+            } catch (Exception ignored) { return; }
+            if (changed) saveLocked();
+        }
+    }
+
+    public String dislikedIdsJson() {
+        JSONArray ids = new JSONArray();
+        synchronized (lock) {
+            JSONObject tracks = tracksLocked();
+            Iterator<String> keys = tracks.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = tracks.optJSONObject(key);
+                if (entry != null && entry.optBoolean("disliked", false)) {
+                    try { ids.put(Long.parseLong(key)); } catch (NumberFormatException ignored) { }
+                }
+            }
+        }
+        return ids.toString();
+    }
+
+    public void applyServerDislikedIds(String idsJson) {
+        HashSet<Long> disliked = new HashSet<Long>();
+        try {
+            JSONArray ids = new JSONArray(idsJson == null ? "[]" : idsJson);
+            for (int i = 0; i < ids.length(); i++) {
+                long id = ids.optLong(i, 0);
+                if (id > 0) disliked.add(id);
+            }
+        } catch (Exception ignored) { return; }
+        synchronized (lock) {
+            JSONObject tracks = tracksLocked();
+            Iterator<String> keys = tracks.keys();
+            boolean changed = false;
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = tracks.optJSONObject(key);
+                if (entry == null || entry.optBoolean("disliked_dirty", false)) continue;
+                long id;
+                try { id = Long.parseLong(key); } catch (NumberFormatException e) { continue; }
+                if (id <= 0) continue;
+                boolean want = disliked.contains(id);
+                if (entry.optBoolean("disliked", false) != want) {
+                    try {
+                        entry.put("disliked", want);
+                        if (want) entry.put("liked", false);
+                        changed = true;
+                    } catch (JSONException ignored) { }
+                }
+            }
+            if (changed) saveLocked();
         }
     }
 
@@ -1342,8 +1563,9 @@ public final class OfflineStore {
                     continue;
                 }
                 try {
-                    items.put(new JSONObject()
-                            .put("id", Long.parseLong(key))
+                    long id = Long.parseLong(key);
+                    if (id > 0) items.put(new JSONObject()
+                            .put("id", id)
                             .put("liked", entry.optBoolean("liked", false)));
                 } catch (Exception ignored) {
                     // ignore
@@ -1418,9 +1640,14 @@ public final class OfflineStore {
                 if (entry == null || entry.optBoolean("liked_dirty", false)) continue;
                 long id;
                 try { id = Long.parseLong(key); } catch (NumberFormatException e) { continue; }
+                if (id <= 0) continue;
                 boolean want = liked.contains(id);
                 if (entry.optBoolean("liked", false) != want) {
-                    try { entry.put("liked", want); changed = true; } catch (JSONException ignored) { }
+                    try {
+                        entry.put("liked", want);
+                        if (want) entry.put("disliked", false);
+                        changed = true;
+                    } catch (JSONException ignored) { }
                 }
             }
             if (changed) saveLocked();
@@ -1443,6 +1670,18 @@ public final class OfflineStore {
         }
     }
 
+    public void finishPlay(long id, boolean completed) {
+        if (!completed) return;
+        synchronized (lock) {
+            JSONObject entry = tracksLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) return;
+            try {
+                entry.put("completed_plays", entry.optLong("completed_plays", 0) + 1);
+            } catch (JSONException ignored) { }
+            saveLocked();
+        }
+    }
+
     public void recordSkip(long id) {
         synchronized (lock) {
             JSONObject entry = tracksLocked().optJSONObject(String.valueOf(id));
@@ -1456,6 +1695,45 @@ public final class OfflineStore {
             }
             saveLocked();
         }
+    }
+
+    /** Метаданные локальных треков для подмешивания в онлайн-режиме. */
+    public String localTracksJson(String baseUrl) {
+        String base = baseUrl == null ? "" : baseUrl;
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        JSONArray out = new JSONArray();
+        synchronized (lock) {
+            JSONObject source = tracksLocked();
+            Iterator<String> keys = source.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = source.optJSONObject(key);
+                if (entry == null || !"done".equals(entry.optString("status"))) continue;
+                try {
+                    JSONObject track = new JSONObject();
+                    String[] fields = {"id", "title", "artist", "album", "album_artist", "genre", "year",
+                            "track_no", "disc_no", "duration", "bpm", "energy", "danceability",
+                            "valence", "brightness", "loudness", "key_index", "key_mode", "key",
+                            "play_count", "completed_plays", "last_played", "skip_count", "added_at"};
+                    for (String field : fields) {
+                        if (entry.has(field)) track.put(field, entry.opt(field));
+                    }
+                    long id = entry.optLong("id", 0);
+                    track.put("liked", entry.optBoolean("liked", false));
+                    track.put("disliked", entry.optBoolean("disliked", false));
+                    String cover = entry.optString("cover_file", "");
+                    track.put("cover_url", cover.isEmpty() ? "" : base + "/api/cover/" + cover);
+                    track.put("audio_url", base + "/api/audio/" + id);
+                    track.put("ext", entry.optString("ext", ""));
+                    track.put("file_size", entry.optLong("bytes", entry.optLong("downloaded", 0)));
+                    track.put("offline", true);
+                    track.put("local", true);
+                    track.put("imported", entry.optBoolean("imported", false));
+                    out.put(track);
+                } catch (JSONException ignored) { }
+            }
+        }
+        return out.toString();
     }
 
     /** Состояние загрузок для веб-интерфейса. */
@@ -1500,11 +1778,48 @@ public final class OfflineStore {
                 }
             }
         }
+        JSONObject activeVideos = new JSONObject();
+        JSONArray doneVideoIds = new JSONArray();
+        int doneVideos = 0;
+        synchronized (lock) {
+            JSONObject source = videosLocked();
+            Iterator<String> keys = source.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = source.optJSONObject(key);
+                if (entry == null) {
+                    continue;
+                }
+                String status = entry.optString("status", "none");
+                if ("done".equals(status)) {
+                    doneVideos += 1;
+                    try {
+                        doneVideoIds.put(Long.parseLong(key));
+                    } catch (NumberFormatException ignored) {
+                        // ignore
+                    }
+                    continue;
+                }
+                try {
+                    activeVideos.put(key, new JSONObject()
+                            .put("status", status)
+                            .put("progress", entry.optInt("progress", 0))
+                            .put("downloaded", entry.optLong("downloaded", 0))
+                            .put("total", entry.optLong("total", 0))
+                            .put("error", entry.optString("error", "")));
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+            }
+        }
         try {
             result.put("tracks", active);
             result.put("done", doneIds);
             result.put("count", done);
             result.put("bytes", bytes);
+            result.put("videos", activeVideos);
+            result.put("video_done", doneVideoIds);
+            result.put("video_count", doneVideos);
         } catch (JSONException ignored) {
             // ignore
         }
@@ -1530,6 +1845,279 @@ public final class OfflineStore {
             }
         } catch (Exception ignored) {
             // Нечего делать: при следующем изменении попробуем снова.
+        }
+    }
+
+    // --- видео ---------------------------------------------------------
+
+    /** Запись о видео для веб-интерфейса (совпадает с полями сервера). */
+    public JSONObject videoJson(long id) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null || !"done".equals(entry.optString("status"))) {
+                return null;
+            }
+            JSONObject result = copy(entry);
+            if (result == null) {
+                return null;
+            }
+            File file = videoFile(id);
+            try {
+                result.put("id", id);
+                result.put("title", entry.optString("title", "Видео"));
+                result.put("channel", entry.optString("channel", ""));
+                result.put("source_url", entry.optString("source_url", ""));
+                result.put("duration", entry.optDouble("duration", 0));
+                result.put("size", file == null ? 0 : file.length());
+                result.put("thumbnail", entry.optString("thumbnail", ""));
+                result.put("added_at", entry.optDouble("added_at", now()));
+                result.put("play_count", entry.optLong("play_count", 0));
+                result.put("last_played", entry.optDouble("last_played", 0));
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            return result;
+        }
+    }
+
+    public boolean beginVideo(JSONObject video, String ext) {
+        long id = video.optLong("id", 0);
+        if (id <= 0) {
+            return false;
+        }
+        synchronized (lock) {
+            JSONObject videos = videosLocked();
+            String key = String.valueOf(id);
+            JSONObject existing = videos.optJSONObject(key);
+            if (existing != null && "done".equals(existing.optString("status"))) {
+                return false;
+            }
+            JSONObject entry = new JSONObject();
+            String[] fields = {"title", "channel", "source_url", "duration", "thumbnail"};
+            for (String field : fields) {
+                if (video.has(field)) {
+                    try {
+                        entry.put(field, video.opt(field));
+                    } catch (JSONException ignored) {
+                        // ignore
+                    }
+                }
+            }
+            try {
+                entry.put("id", id);
+                entry.put("ext", ext);
+                entry.put("status", "queued");
+                entry.put("progress", 0);
+                entry.put("downloaded", 0);
+                entry.put("total", video.optLong("size", 0));
+                entry.put("error", "");
+                entry.put("mime", "");
+                entry.put("video_file", "");
+                entry.put("remote_video", video.optString("download_url", ""));
+                entry.put("play_count", existing != null ? existing.optLong("play_count", 0) : 0);
+                entry.put("last_played", existing != null ? existing.optDouble("last_played", 0) : 0);
+                entry.put("added_at", existing != null
+                        ? existing.optDouble("added_at", now()) : now());
+                videos.put(key, entry);
+            } catch (JSONException ignored) {
+                return false;
+            }
+            if (!batching) {
+                saveLocked();
+            }
+            return true;
+        }
+    }
+
+    public void setVideoProgress(long id, long downloaded, long total) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("downloaded", Math.max(0, downloaded));
+                entry.put("total", Math.max(0, total));
+                entry.put("progress", total > 0
+                        ? Math.min(100, (int) Math.round(downloaded * 100.0 / total)) : -1);
+            } catch (JSONException ignored) {
+                // ignore
+            }
+        }
+    }
+
+    public void markVideoDownloading(long id) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("status", "downloading");
+                entry.put("error", "");
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            saveLocked();
+        }
+    }
+
+    public void completeVideo(long id, String videoFile, long bytes, String mime) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("status", "done");
+                entry.put("progress", 100);
+                entry.put("downloaded", bytes);
+                entry.put("total", bytes);
+                entry.put("bytes", bytes);
+                entry.put("error", "");
+                entry.put("video_file", videoFile == null ? "" : videoFile);
+                entry.put("mime", mime == null ? "video/mp4" : mime);
+                entry.put("finished_at", now());
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            saveLocked();
+        }
+    }
+
+    public void failVideo(long id, String message) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("status", "error");
+                entry.put("error", message == null ? "Не удалось скачать" : message);
+                entry.put("progress", 0);
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            saveLocked();
+        }
+    }
+
+    public void removeVideo(long id) {
+        synchronized (lock) {
+            JSONObject videos = videosLocked();
+            String key = String.valueOf(id);
+            JSONObject entry = videos.optJSONObject(key);
+            if (entry == null) {
+                return;
+            }
+            File file = fileFor(entry.optString("video_file", ""), videoDir);
+            if (file != null) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+            videos.remove(key);
+            saveLocked();
+        }
+    }
+
+    public File videoFile(long id) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null || !"done".equals(entry.optString("status"))) {
+                return null;
+            }
+            return fileFor(entry.optString("video_file", ""), videoDir);
+        }
+    }
+
+    public File videoPartFile(long id, String ext) {
+        return new File(videoDir, id + "." + safeVideoExt(ext) + ".part");
+    }
+
+    public File videoTargetFile(long id, String ext) {
+        return new File(videoDir, id + "." + safeVideoExt(ext));
+    }
+
+    private static String safeVideoExt(String ext) {
+        if (ext == null) {
+            return "mp4";
+        }
+        String value = ext.toLowerCase().replaceAll("[^a-z0-9]", "");
+        return value.isEmpty() ? "mp4" : value;
+    }
+
+    public String videoMime(long id) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return "video/mp4";
+            }
+            String mime = entry.optString("mime", "");
+            if (mime.startsWith("video/")) {
+                return mime;
+            }
+            String name = entry.optString("video_file", "").toLowerCase(Locale.ROOT);
+            if (name.endsWith(".webm")) {
+                return "video/webm";
+            }
+            return "video/mp4";
+        }
+    }
+
+    public List<JSONObject> doneVideos() {
+        List<JSONObject> result = new ArrayList<>();
+        synchronized (lock) {
+            JSONObject videos = videosLocked();
+            Iterator<String> keys = videos.keys();
+            while (keys.hasNext()) {
+                JSONObject entry = videos.optJSONObject(keys.next());
+                if (entry == null || !"done".equals(entry.optString("status"))) {
+                    continue;
+                }
+                JSONObject item = videoJson(entry.optLong("id", 0));
+                if (item != null) {
+                    result.add(item);
+                }
+            }
+        }
+        result.sort(new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject left, JSONObject right) {
+                return Double.compare(right.optDouble("added_at", 0),
+                        left.optDouble("added_at", 0));
+            }
+        });
+        return result;
+    }
+
+    public int videoCount() {
+        int count = 0;
+        synchronized (lock) {
+            JSONObject videos = videosLocked();
+            Iterator<String> keys = videos.keys();
+            while (keys.hasNext()) {
+                JSONObject entry = videos.optJSONObject(keys.next());
+                if (entry != null && "done".equals(entry.optString("status"))) {
+                    count += 1;
+                }
+            }
+        }
+        return count;
+    }
+
+    public void recordVideoPlay(long id) {
+        synchronized (lock) {
+            JSONObject entry = videosLocked().optJSONObject(String.valueOf(id));
+            if (entry == null) {
+                return;
+            }
+            try {
+                entry.put("play_count", entry.optLong("play_count", 0) + 1);
+                entry.put("last_played", now());
+            } catch (JSONException ignored) {
+                // ignore
+            }
+            saveLocked();
         }
     }
 
